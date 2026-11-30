@@ -10,22 +10,6 @@ namespace TuiCode.Tests;
 public class StatusBarUnderscoreHostTests : StaticConfigurationTest
 {
     [Fact]
-    public async Task A_message_keeps_every_underscore_on_screen()
-    {
-        using var workbench = Workbench();
-        using var host = Host(workbench);
-        var row = "";
-
-        await HostSteps.Run(host,
-            () => HostSteps.PinScreenSize(host, 120, 30),
-            () => { workbench.StatusBar.ShowMessage("Renamed _bar to _count"); },
-            () => { },
-            () => { row = StatusRow(host, workbench); });
-
-        Assert.Contains("Renamed _bar to _count", row);
-    }
-
-    [Fact]
     public async Task A_file_path_keeps_every_underscore_on_screen()
     {
         using var workbench = Workbench();
@@ -44,7 +28,7 @@ public class StatusBarUnderscoreHostTests : StaticConfigurationTest
         Assert.Contains(path, row);
     }
 
-    private static string StatusRow(WorkbenchHost host, Workbench.Workbench workbench)
+    internal static string StatusRow(WorkbenchHost host, Workbench.Workbench workbench)
     {
         var y = workbench.StatusBar.FrameToScreen().Y;
         var contents = host.App.Driver!.Contents!;
