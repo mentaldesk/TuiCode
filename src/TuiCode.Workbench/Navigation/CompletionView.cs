@@ -15,6 +15,7 @@ public sealed class CompletionView : ListView
     private readonly ICommandService _scopeCommands;
     private readonly IKeybindingService _scopeKeybindings;
     private readonly Func<CompletionItem, string?> _detail;
+    private readonly Func<CompletionItem, int> _overloads;
     private Rows _rows;
 
     public IKeybindingService Scope => _scopeKeybindings;
@@ -27,12 +28,14 @@ public sealed class CompletionView : ListView
     public event EventHandler? Moved;
 
     /// <param name="detail">Each item's detail, where it's known beyond what the server first sent.</param>
-    public CompletionView(IReadOnlyList<CompletionMatch> matches, Func<CompletionItem, string?>? detail = null)
+    /// <param name="overloads">How many overloads the server folded into each item, where it said so on resolving it.</param>
+    public CompletionView(IReadOnlyList<CompletionMatch> matches, Func<CompletionItem, string?>? detail = null, Func<CompletionItem, int>? overloads = null)
     {
         CanFocus = false;
         SchemeName = "Menu";
         _detail = detail ?? (item => item.Detail);
-        _rows = new Rows(matches, _detail);
+        _overloads = overloads ?? (_ => 0);
+        _rows = new Rows(matches, _detail, _overloads);
         Source = _rows;
         SelectedItem = 0;
 
@@ -63,7 +66,7 @@ public sealed class CompletionView : ListView
     /// <summary>Shows <paramref name="matches"/> instead, from the best match.</summary>
     public void Show(IReadOnlyList<CompletionMatch> matches)
     {
-        _rows = new Rows(matches, _detail);
+        _rows = new Rows(matches, _detail, _overloads);
         Source = _rows;
         SelectedItem = matches.Count == 0 ? null : 0;
         Viewport = Viewport with { Y = 0 };
@@ -73,7 +76,7 @@ public sealed class CompletionView : ListView
     public void Refresh()
     {
         var (selected, top) = (SelectedItem, Viewport.Y);
-        _rows = new Rows(_rows.Matches, _detail);
+        _rows = new Rows(_rows.Matches, _detail, _overloads);
         Source = _rows;
         SelectedItem = selected;
         Viewport = Viewport with { Y = top };
@@ -90,9 +93,10 @@ public sealed class CompletionView : ListView
         Moved?.Invoke(this, EventArgs.Empty);
     }
 
-    private sealed class Rows(IReadOnlyList<CompletionMatch> matches, Func<CompletionItem, string?> detailOf) : IListDataSource
+    private sealed class Rows(IReadOnlyList<CompletionMatch> matches, Func<CompletionItem, string?> detailOf, Func<CompletionItem, int> overloadsOf)
+        : IListDataSource
     {
-        private readonly (int Label, int Row) _widths = Completions.Widths(matches, detailOf);
+        private readonly (int Label, int Row) _widths = Completions.Widths(matches, detailOf, overloadsOf);
 
         public IReadOnlyList<CompletionMatch> Matches => matches;
 
@@ -124,11 +128,12 @@ public sealed class CompletionView : ListView
             for (var i = 0; i < label.Length; i++) cells.Add((label[i].ToString(), marks.Contains(i) ? accent : normal));
             cells.Add((new string(' ', Math.Max(_widths.Label - label.GetColumns(), 0)), normal));
             var detail = Completions.Detail(detailOf(match.Item));
-            if (detail.Length > 0)
+            var more = Completions.MoreOverloads(detail, match.Overloads + overloadsOf(match.Item));
+            if (detail.Length + more.Length > 0)
             {
                 cells.Add(("  ", normal));
-                var used = cells.Sum(c => c.Text.GetColumns());
-                cells.Add((Fit(detail, Math.Max(width - used - 1, 0)), dim));
+                var used = cells.Sum(c => c.Text.GetColumns()) + more.GetColumns();
+                cells.Add((Fit(detail, Math.Max(width - used - 1, 0)) + more, dim));
             }
             var left = width;
             foreach (var (text, colour) in cells)

@@ -80,4 +80,17 @@ public class LspCompletionTests
         Assert.Equal(new HashSet<string> { ".", "::" }, LspCompletion.TriggerCharacters(capabilities));
         Assert.Empty(LspCompletion.TriggerCharacters(JsonNode.Parse("{}")));
     }
+
+    [Fact]
+    public void Resolving_reads_the_detail_and_the_overloads_the_server_folded_into_the_item()
+    {
+        var csharp = JsonNode.Parse("""
+            { "label": "Append", "detail": "StringBuilder StringBuilder.Append(bool value)",
+              "documentation": { "kind": "plaintext", "value": " (+\u00a025\u00a0overloads)\r\nAppends a Boolean." } }
+            """);
+
+        Assert.Equal(new ResolvedCompletion("StringBuilder StringBuilder.Append(bool value)", 25), LspCompletion.Resolved(csharp));
+        Assert.Equal(new ResolvedCompletion("int Capacity", 0), LspCompletion.Resolved(JsonNode.Parse("""{ "detail": "int Capacity", "documentation": "Sets (+ 2 overloads)" }""")));
+        Assert.Null(LspCompletion.Resolved(JsonNode.Parse("""{ "label": "x" }""")));
+    }
 }

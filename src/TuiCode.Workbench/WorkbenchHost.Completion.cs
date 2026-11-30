@@ -30,10 +30,12 @@ public sealed partial class WorkbenchHost
         public LayeredScope? Scope { get; set; }
         public string Shown { get; set; } = "";
 
-        public Dictionary<(string Label, int Kind), string> Details { get; } = [];
+        public Dictionary<(string Label, int Kind), ResolvedCompletion> Details { get; } = [];
         public HashSet<(string Label, int Kind)> Resolving { get; } = [];
 
-        public string? DetailOf(CompletionItem item) => item.Detail ?? Details.GetValueOrDefault((item.Label, item.Kind));
+        public string? DetailOf(CompletionItem item) => item.Detail ?? Details.GetValueOrDefault((item.Label, item.Kind))?.Detail;
+
+        public int OverloadsOf(CompletionItem item) => Details.GetValueOrDefault((item.Label, item.Kind))?.Overloads ?? 0;
     }
 
     private static readonly KeyRow[] CompletionKeys =
@@ -144,12 +146,12 @@ public sealed partial class WorkbenchHost
         if (_workbench.HasDialog || _menu.IsOpen || _focus.Region != FocusRegion.Editor || tab.CaretCount > 1 || tab.CaretOnScreen is null
             || _scopes.Top is not { } below) return;
         CompletionSession? session = null;
-        var view = new CompletionView(matches, item => session?.DetailOf(item) ?? item.Detail);
+        var view = new CompletionView(matches, item => session?.DetailOf(item) ?? item.Detail, item => session?.OverloadsOf(item) ?? 0);
         session = new CompletionSession(tab, row, wordStart, asked, list, view, tab.TextOnScreen) { Shown = prefix };
         view.Cancelled += (_, _) => Dismiss();
         view.Chosen += (_, _) => AcceptCompletion();
         view.Moved += (_, _) => ResolveDetails(session);
-        session.Scope = new LayeredScope(view.Scope, below, _ => true, key =>
+        session.Scope = new LayeredScope(view.Scope, below, key => key != Key.Enter || AcceptChanges(session), key =>
         {
             if (!IsHelpKey(key) && !KeepsCompletions(key)) CloseCompletions();
         });
@@ -170,8 +172,8 @@ public sealed partial class WorkbenchHost
             if (item.Detail is not null || !session.List.Sent.TryGetValue(item, out var sent) || !session.Resolving.Add(key)) continue;
             server.CompletionDetailAsync(sent).ContinueWith(answer => _app.Invoke(() =>
             {
-                if (_disposed || _completion != session || !answer.IsCompletedSuccessfully || answer.Result is not { } detail) return;
-                session.Details[key] = detail;
+                if (_disposed || _completion != session || !answer.IsCompletedSuccessfully || answer.Result is not { } resolved) return;
+                session.Details[key] = resolved;
                 session.View.Refresh();
                 PlaceCompletions(session, session.Shown);
             }), TaskScheduler.Default);
@@ -229,6 +231,15 @@ public sealed partial class WorkbenchHost
         var tab = session.Tab;
         Dismiss();
         tab.Replace(range, text);
+    }
+
+    // Enter on a name already typed in full breaks the line instead.
+    private static bool AcceptChanges(CompletionSession session)
+    {
+        if (session.View.Selected is not { } match) return true;
+        var (range, text) = Completions.Apply(match.Item, session.Row, session.WordStart, session.Asked, session.Tab.CursorCharacter);
+        var line = session.Tab.CursorLine.Text;
+        return range.Column + range.Length > line.Length || line.Substring(range.Column, range.Length) != text;
     }
 
     private void Dismiss()

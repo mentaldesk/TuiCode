@@ -369,12 +369,12 @@ public sealed class LanguageServer : IDisposable
     }
 
     /// <summary>The detail the server gives <paramref name="item"/> when asked for more, or null when it has none or can't say.</summary>
-    public async Task<string?> CompletionDetailAsync(JsonObject item)
+    public async Task<ResolvedCompletion?> CompletionDetailAsync(JsonObject item)
     {
         bool resolves;
         lock (_gate) resolves = _resolvesCompletions;
         return resolves
-            ? LspCompletion.ResolvedDetail(await RequestAsync("completionItem/resolve", (JsonObject)item.DeepClone()).ConfigureAwait(false))
+            ? LspCompletion.Resolved(await RequestAsync("completionItem/resolve", (JsonObject)item.DeepClone()).ConfigureAwait(false))
             : null;
     }
 

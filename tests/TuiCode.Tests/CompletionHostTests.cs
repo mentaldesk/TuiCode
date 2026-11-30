@@ -134,6 +134,43 @@ public class CompletionHostTests : StaticConfigurationTest
         Assert.Equal("        sb.Cap.ToString", Tab(workbench).Lines[Row]);
     }
 
+    [Fact]
+    public async Task Tab_right_after_the_dot_puts_the_name_in_at_the_caret_and_leaves_the_caret_after_it()
+    {
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench);
+
+        await HostSteps.Run(host,
+            () => { OpenFile(workbench, "Caller.cs"); },
+            () => Ready(workbench),
+            () => { Tab(workbench).MoveCursor(Row, 8); },
+            () => { Type(host, "sb."); },
+            () => List(host) is not null,
+            () => host.App.InjectKey(Key.Tab),
+            () => List(host) is null);
+
+        Assert.Equal("        sb.Append", Tab(workbench).Lines[Row]);
+        Assert.Equal((Row, 17), (Tab(workbench).CursorRow, Tab(workbench).CursorCharacter));
+    }
+
+    [Fact]
+    public async Task Enter_on_a_name_typed_in_full_closes_it_and_breaks_the_line()
+    {
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench);
+
+        await HostSteps.Run(host,
+            () => { OpenFile(workbench, "Caller.cs"); },
+            () => Ready(workbench),
+            () => { Tab(workbench).MoveCursor(Row, 8); },
+            () => { Type(host, "sb.Append"); },
+            () => List(host) is { } list && list.Selected?.Item.Label == "Append",
+            () => host.App.InjectKey(Key.Enter),
+            () => List(host) is null && Tab(workbench).CursorRow == Row + 1);
+
+        Assert.Equal("        sb.Append", Tab(workbench).Lines[Row]);
+    }
+
     [Theory]
     [InlineData(' ', "        sb.Ap ")]
     [InlineData('(', "        sb.Ap(")]

@@ -70,6 +70,20 @@ public class CompletionsTests
     }
 
     [Fact]
+    public void Overloads_the_server_sent_alike_are_one_row_that_says_how_many_more_there_are()
+    {
+        CompletionItem[] items = [new("Append", Kind: 2), new("Append", Kind: 2), new("Append", Kind: 2), new("AppendLine", Kind: 2)];
+
+        var matches = Completions.Narrow(items, "Ap");
+
+        Assert.Equal([("Append", 2), ("AppendLine", 0)], matches.Select(m => (m.Item.Label, m.Overloads)));
+        Assert.Equal(" (+2 overloads)", Completions.MoreOverloads("StringBuilder Append(bool)", 2));
+        Assert.Equal("(+1 overload)", Completions.MoreOverloads("", 1));
+        Assert.Equal("", Completions.MoreOverloads("int Capacity", 0));
+        Assert.Equal(1 + 2 + 6 + 2 + 14 + 1, Completions.Widths([matches[0]], _ => null).Row);
+    }
+
+    [Fact]
     public void Apply_replaces_what_was_typed_of_the_name_with_the_label_or_insert_text()
     {
         Assert.Equal((new TextMatch(3, 7, 2), "Append"), Completions.Apply(new CompletionItem("Append"), 3, 7, 9, 9));

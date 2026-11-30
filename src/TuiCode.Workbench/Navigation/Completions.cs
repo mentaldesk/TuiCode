@@ -4,8 +4,8 @@ using TuiCode.Workbench.Languages;
 
 namespace TuiCode.Workbench.Navigation;
 
-/// <summary>An item that still matches what's typed, with the indexes of <see cref="CompletionItem.Label"/>'s chars that matched.</summary>
-public sealed record CompletionMatch(CompletionItem Item, IReadOnlyList<int> Marks);
+/// <summary>An item that still matches what's typed, the indexes of its label's chars that matched, and how many more items its row stands for.</summary>
+public sealed record CompletionMatch(CompletionItem Item, IReadOnlyList<int> Marks, int Overloads = 0);
 
 /// <summary>The completion list's rules, free of Terminal.Gui: when it opens, how it narrows, what accepting puts in, and its rows.</summary>
 public static class Completions
@@ -45,13 +45,13 @@ public static class Completions
     /// </summary>
     public static IReadOnlyList<CompletionMatch> Narrow(IReadOnlyList<CompletionItem> items, string prefix) =>
         [.. items
-            .DistinctBy(item => (item.Label, item.Kind, item.Detail, item.Text))
-            .Select(item => (Item: item, Rank: Rank(item.Filter, prefix)))
+            .GroupBy(item => (item.Label, item.Kind, item.Detail, item.Text))
+            .Select(group => (Item: group.First(), Overloads: group.Count() - 1, Rank: Rank(group.First().Filter, prefix)))
             .Where(m => m.Rank is not null)
             .OrderBy(m => m.Rank)
             .ThenBy(m => m.Item.Sort, StringComparer.OrdinalIgnoreCase)
             .ThenBy(m => m.Item.Label, StringComparer.Ordinal)
-            .Select(m => new CompletionMatch(m.Item, Marks(m.Item.Label, prefix)))];
+            .Select(m => new CompletionMatch(m.Item, Marks(m.Item.Label, prefix), m.Overloads))];
 
     // 0: starts with it as typed; 1: in any case; 2: its letters in order from a word's start; null: no match.
     private static int? Rank(string text, string prefix)
@@ -132,14 +132,23 @@ public static class Completions
     };
 
     /// <summary>Columns for the name, as wide as the longest up to a cap, and the row's width with its detail.</summary>
-    public static (int Label, int Row) Widths(IReadOnlyList<CompletionMatch> matches, Func<CompletionItem, string?>? detailOf = null)
+    public static (int Label, int Row) Widths(IReadOnlyList<CompletionMatch> matches, Func<CompletionItem, string?>? detailOf = null,
+        Func<CompletionItem, int>? overloadsOf = null)
     {
         var label = Math.Min(matches.Select(m => m.Item.Label.GetColumns()).DefaultIfEmpty(0).Max(), LabelMax);
-        var detail = matches.Select(m => Detail(detailOf?.Invoke(m.Item) ?? m.Item.Detail).GetColumns()).DefaultIfEmpty(0).Max();
+        var detail = matches.Select(m =>
+        {
+            var text = Detail(detailOf?.Invoke(m.Item) ?? m.Item.Detail);
+            return (text + MoreOverloads(text, m.Overloads + (overloadsOf?.Invoke(m.Item) ?? 0))).GetColumns();
+        }).DefaultIfEmpty(0).Max();
         return (label, RowWidth(label, detail));
     }
 
     public static int RowWidth(int label, int detail) => 1 + 2 + label + (detail > 0 ? 2 + detail : 0) + 1;
 
     public static string Detail(string? detail) => (detail ?? "").ReplaceLineEndings(" ").Trim();
+
+    /// <summary>What follows the detail on a row that stands for more items, kept when the detail is cut short.</summary>
+    public static string MoreOverloads(string detail, int overloads) =>
+        overloads == 0 ? "" : $"{(detail.Length == 0 ? "" : " ")}(+{overloads} overload{(overloads == 1 ? "" : "s")})";
 }

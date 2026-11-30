@@ -19,6 +19,9 @@ public sealed record CompletionItem(string Label, int Kind = 0, string? Detail =
     public string Text => Edit?.NewText ?? InsertText ?? Label;
 }
 
+/// <summary>What <c>completionItem/resolve</c> adds to an item: its detail, and how many more overloads the server folded into it.</summary>
+public sealed record ResolvedCompletion(string? Detail, int Overloads);
+
 /// <summary>A completion answer. <see cref="IsIncomplete"/> says typing more should ask again rather than narrow this list.</summary>
 public sealed record CompletionList(IReadOnlyList<CompletionItem> Items, bool IsIncomplete)
 {
@@ -54,8 +57,14 @@ public static partial class LspCompletion
             .Select(c => c?.GetValueKind() == JsonValueKind.String ? c.GetValue<string>() : null)
             .OfType<string>().Where(c => c.Length > 0).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>The detail a <c>completionItem/resolve</c> answer gives, if any.</summary>
-    public static string? ResolvedDetail(JsonNode? item) => String(item?["detail"]) ?? String(item?["labelDetails"]?["detail"]);
+    /// <summary>What a <c>completionItem/resolve</c> answer gives, if anything.</summary>
+    public static ResolvedCompletion? Resolved(JsonNode? item)
+    {
+        var detail = String(item?["detail"]) ?? String(item?["labelDetails"]?["detail"]);
+        var documentation = String(item?["documentation"]) ?? String(item?["documentation"]?["value"]);
+        var overloads = documentation is not null && Overloads().Match(documentation) is { Success: true } m ? int.Parse(m.Groups[1].Value) : 0;
+        return detail is null && overloads == 0 ? null : new ResolvedCompletion(detail, overloads);
+    }
 
     private static CompletionItem? Item(JsonObject item, JsonNode? defaults)
     {
@@ -86,6 +95,10 @@ public static partial class LspCompletion
     private static string? String(JsonNode? node) => node?.GetValueKind() == JsonValueKind.String ? node.GetValue<string>() : null;
 
     private static int? Int(JsonNode? node) => node?.GetValueKind() == JsonValueKind.Number ? node.GetValue<int>() : null;
+
+    // Roslyn's servers start an item's documentation with "(+ 25 overloads)".
+    [GeneratedRegex(@"^\s*\(\+\s*(\d+)\s+overloads?\)")]
+    private static partial Regex Overloads();
 
     [GeneratedRegex(@"\$\{\d+:([^}]*)\}")]
     private static partial Regex Placeholder();
