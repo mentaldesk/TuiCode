@@ -163,7 +163,7 @@ public class WalkthroughHostTests : StaticConfigurationTest
     }
 
     [Fact]
-    public async Task While_the_walkthrough_has_the_keys_AI_assistance_is_about_the_code_on_the_current_row()
+    public async Task AI_assistance_is_about_the_code_on_the_walkthrough_s_current_row_until_it_closes()
     {
         WriteWalkthrough();
         using var workbench = BuildWorkbench();
@@ -180,9 +180,10 @@ public class WalkthroughHostTests : StaticConfigurationTest
             () => tab!.IsFocused,
             () => commands.TryExecute(CommandIds.NextStop),
             () => commands.TryExecute(CommandIds.NextChange),
-            () => workbench.Assistant.ContextText.Contains("lines", StringComparison.Ordinal));
-
-        Assert.Equal("About stop 1, lines 1–4 of a.txt", workbench.Assistant.ContextText);
+            () => workbench.Assistant.ContextText.Contains("lines", StringComparison.Ordinal),
+            () => Assert.Equal("About stop 1, lines 1–4 of a.txt", workbench.Assistant.ContextText),
+            () => commands.TryExecute(CommandIds.CloseWalkthrough),
+            () => workbench.Editor.Groups.Walkthrough is null && workbench.Assistant.ContextText.Length == 0);
     }
 
     [Fact]

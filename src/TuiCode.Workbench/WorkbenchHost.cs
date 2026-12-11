@@ -2996,6 +2996,7 @@ public sealed partial class WorkbenchHost : IDisposable
             FollowWalkthrough(walkthrough, reread);
             return;
         }
+        if (_followedWalk != default) reread = true;
         _followedWalk = default;
         var tab = _workbench.Editor.Group.ActiveTab;
         var at = (tab, tab?.SelectedRows, tab?.CursorRow);
