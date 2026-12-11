@@ -1135,7 +1135,7 @@ public sealed partial class WorkbenchHost : IDisposable
         keybindings.Bind("Ctrl+G H", CommandIds.ToggleFileHistory);
         keybindings.Bind("Ctrl+G W", CommandIds.GoToWalkthrough);
         keybindings.Bind("Alt+PageDown", CommandIds.NextStop);
-        keybindings.Bind("Esc", CommandIds.StopWritingWalkthrough);
+        keybindings.Bind("Ctrl+H", CommandIds.StopWritingWalkthrough);
         keybindings.Bind("Alt+PageUp", CommandIds.PreviousStop);
         keybindings.Bind("Alt+CursorDown", CommandIds.NextStop);
         keybindings.Bind("Alt+CursorUp", CommandIds.PreviousStop);

@@ -168,7 +168,7 @@ public sealed partial class WorkbenchHost
         };
         _workbench.Editor.Group.OpenWalkthrough(tab);
         _workbench.Sidebar.Review.ShowWalkthrough(walkthrough, walk.Reviewed, 0);
-        ShowWritingProgress(walk, walkthrough);
+        ShowWritingProgress(walk);
         MoveFocus(FocusRegion.Walkthrough);
     }
 
@@ -226,21 +226,15 @@ public sealed partial class WorkbenchHost
             if (_walk != walk) return;
             tab.Update(walkthrough, files);
             _workbench.Sidebar.Review.ShowWalkthrough(walkthrough, walk.Reviewed, tab.Stop);
-            ShowWritingProgress(walk, walkthrough);
+            ShowWritingProgress(walk);
         });
     }
 
-    private void ShowWritingProgress(Walk walk, Walkthrough walkthrough)
+    private void ShowWritingProgress(Walk walk)
     {
-        if (!walk.Writing) return;
-        var progress = walkthrough.Stops.Count == 0 ? "Outlining…" : "Writing…";
-        if (walk.Progress is { Running: true } running)
-        {
-            running.Report(progress);
-            return;
-        }
+        if (!walk.Writing || walk.Progress is { Running: true }) return;
         (string, Action)? stop = KeyOf(CommandIds.StopWritingWalkthrough) is { } key ? ($"{key} stop", () => _assistant?.Stop()) : null;
-        walk.Progress = _workbench.Sidebar.Review.StartWriting(progress, stop);
+        walk.Progress = _workbench.Sidebar.Review.StartWriting("Writing…", stop);
     }
 
     private void WritingEnded(Walk walk, string agent, string? reason)

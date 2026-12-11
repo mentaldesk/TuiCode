@@ -121,7 +121,7 @@ public class WalkthroughHostTests : StaticConfigurationTest
             () =>
             {
                 Assert.True(tab!.Writing);
-                Assert.Equal("Writing…  •  Esc stop", review.WritingText);
+                Assert.Equal("Writing…  •  Ctrl+H stop", review.WritingText);
                 Assert.Equal(["  Introduction", "Code", "◌ 1 The top", "◌ 2 The bottom"], review.Stops.Lines);
                 outlined.SetResult();
             },
@@ -137,7 +137,35 @@ public class WalkthroughHostTests : StaticConfigurationTest
     }
 
     [Fact]
-    public async Task Esc_in_the_Review_tab_stops_the_writing_and_keeps_what_was_written()
+    public async Task Ctrl_H_in_the_Review_tab_stops_the_writing_and_keeps_what_was_written()
+    {
+        var path = _store.PathFor(Branch());
+        _agent.OnPrompt = async (agent, _) =>
+        {
+            _fs.AddFile(path, new MockFileData(Json.Replace("\"title\": \"The bottom\",", "\"title\": \"The bottom\", \"written\": false,")));
+            await agent.Cancelled.Task;
+        };
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var review = workbench.Sidebar.Review;
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { Walkthrough.Stops.Count: 2 },
+            () => commands.TryExecute(CommandIds.FocusReview),
+            () => review.StopsHaveFocus,
+            () => host.App.InjectKey(Key.H.WithCtrl),
+            () => !tab!.Writing);
+
+        Assert.Equal("Stopped  •  1 of 2 written", review.WritingText);
+        Assert.False(review.WritingSpins);
+        Assert.Same(tab, workbench.Editor.Groups.Walkthrough);
+        Assert.True(review.StopsHaveFocus);
+    }
+
+    [Fact]
+    public async Task Esc_in_the_Review_tab_while_writing_goes_to_the_walkthrough_and_the_writing_carries_on()
     {
         var path = _store.PathFor(Branch());
         _agent.OnPrompt = async (agent, _) =>
@@ -156,12 +184,11 @@ public class WalkthroughHostTests : StaticConfigurationTest
             () => commands.TryExecute(CommandIds.FocusReview),
             () => review.StopsHaveFocus,
             () => host.App.InjectKey(Key.Esc),
-            () => !tab!.Writing);
+            () => tab!.IsFocused);
 
-        Assert.Equal("Stopped  •  1 of 2 written", review.WritingText);
-        Assert.False(review.WritingSpins);
-        Assert.Same(tab, workbench.Editor.Groups.Walkthrough);
-        Assert.True(review.StopsHaveFocus);
+        Assert.True(tab!.Writing);
+        Assert.Empty(_agent.Received("session/cancel"));
+        Assert.True(review.WritingSpins);
     }
 
     [Fact]
