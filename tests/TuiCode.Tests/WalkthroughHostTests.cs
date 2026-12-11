@@ -117,10 +117,11 @@ public class WalkthroughHostTests : StaticConfigurationTest
         await HostSteps.Run(host,
             () => commands.TryExecute(CommandIds.GoToWalkthrough),
             () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { Walkthrough.Stops.Count: 2 },
+            () => review.WritingSpins,
             () =>
             {
                 Assert.True(tab!.Writing);
-                Assert.Equal("Writing: 0 of 2 stops  •  Esc stop", review.WritingText);
+                Assert.Equal("Writing…  •  Esc stop", review.WritingText);
                 Assert.Equal(["  Introduction", "Code", "◌ 1 The top", "◌ 2 The bottom"], review.Stops.Lines);
                 outlined.SetResult();
             },
@@ -155,9 +156,10 @@ public class WalkthroughHostTests : StaticConfigurationTest
             () => commands.TryExecute(CommandIds.FocusReview),
             () => review.StopsHaveFocus,
             () => host.App.InjectKey(Key.Esc),
-            () => workbench.StatusBar.Message is { } message && message.StartsWith("Stopped", StringComparison.Ordinal));
+            () => !tab!.Writing);
 
-        Assert.Equal("Stopped writing the walkthrough: 1 of 2 stops written", workbench.StatusBar.Message);
+        Assert.Equal("Stopped  •  1 of 2 written", review.WritingText);
+        Assert.False(review.WritingSpins);
         Assert.Same(tab, workbench.Editor.Groups.Walkthrough);
         Assert.True(review.StopsHaveFocus);
     }
@@ -430,6 +432,31 @@ public class WalkthroughHostTests : StaticConfigurationTest
 
         Assert.Equal(PageRowKind.Code, tab!.Current!.Kind);
         Assert.Equal(19, tab.Current.Line.New);
+    }
+
+    [Fact]
+    public async Task Alt_down_and_up_in_the_stops_list_show_the_next_and_previous_stop()
+    {
+        WriteWalkthrough();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var review = workbench.Sidebar.Review;
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => commands.TryExecute(CommandIds.FocusReview),
+            () => review.StopsHaveFocus,
+            () => host.App.InjectKey(Key.CursorDown.WithAlt),
+            () => tab!.Stop == 1 && review.SelectedStop == 1,
+            () => host.App.InjectKey(Key.CursorDown.WithAlt),
+            () => tab!.Stop == 2,
+            () => host.App.InjectKey(Key.CursorUp.WithAlt),
+            () => tab!.Stop == 1);
+
+        Assert.True(review.StopsHaveFocus);
+        Assert.Equal(1, review.SelectedStop);
     }
 
     private void PullRequest()

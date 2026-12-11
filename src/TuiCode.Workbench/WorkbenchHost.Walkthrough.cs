@@ -1,4 +1,5 @@
 using MentalDesk.Tui;
+using MentalDesk.Tui.Working;
 using TuiCode.Abstractions;
 using TuiCode.Workbench.Help;
 using KeyColumn = MentalDesk.Tui.Keys.KeyColumn;
@@ -25,6 +26,8 @@ public sealed partial class WorkbenchHost
         public StopMarks Shown { get; set; } = StopMarks.None;
 
         public bool Writing { get; set; }
+
+        public Work? Progress { get; set; }
 
         /// <summary>The walkthrough's file as last read, so a save that changed nothing reads nothing.</summary>
         public string? Text { get; set; }
@@ -160,6 +163,7 @@ public sealed partial class WorkbenchHost
         tab.StopChanged += (_, stop) => _workbench.Sidebar.Review.SelectStop(stop);
         tab.Closed += (_, _) =>
         {
+            walk.Progress?.Done();
             if (_walk is { Writing: true }) _assistant?.Stop();
             _walk = null;
             _workbench.Sidebar.Review.ExitWalkthrough();
@@ -233,16 +237,15 @@ public sealed partial class WorkbenchHost
 
     private void ShowWritingProgress(Walk walk, Walkthrough walkthrough)
     {
-        if (!walk.Writing)
+        if (!walk.Writing) return;
+        var progress = walkthrough.Stops.Count == 0 ? "Outlining…" : "Writing…";
+        if (walk.Progress is { Running: true } running)
         {
-            _workbench.Sidebar.Review.ShowWriting(null);
+            running.Report(progress);
             return;
         }
-        var stop = KeyOf(CommandIds.StopWritingWalkthrough) is { } key ? $"  •  {key} stop" : string.Empty;
-        var progress = walkthrough.Stops.Count == 0
-            ? "Writing the outline…"
-            : $"Writing: {walkthrough.Stops.Count(s => s.Written)} of {walkthrough.Stops.Count} stops";
-        _workbench.Sidebar.Review.ShowWriting(progress + stop);
+        (string, Action)? stop = KeyOf(CommandIds.StopWritingWalkthrough) is { } key ? ($"{key} stop", () => _assistant?.Stop()) : null;
+        walk.Progress = _workbench.Sidebar.Review.StartWriting(progress, stop);
     }
 
     private void WritingEnded(Walk walk, string agent, string? reason)
@@ -250,20 +253,24 @@ public sealed partial class WorkbenchHost
         if (_walk != walk || OpenWalkthroughTab is not { } tab) return;
         walk.Writing = false;
         tab.Writing = false;
-        _workbench.Sidebar.Review.ShowWriting(null);
+        _workbench.Sidebar.Review.WritingEnded();
         TakeUpWalkthrough(walk);
         var written = Walkthroughs.Read(walk.Review);
         if (written is not { Stops.Count: > 0 })
         {
+            walk.Progress?.Done();
             CloseWalkthrough();
             if (reason == "cancelled") _workbench.StatusBar.ShowMessage("Stopped writing the walkthrough");
             else _workbench.StatusBar.ShowMessage($"{agent} didn't write a walkthrough: AI assistance says what happened", Severity.Error);
             return;
         }
-        var done = written.Stops.Count(s => s.Written);
-        _workbench.StatusBar.ShowMessage(reason == "cancelled"
-            ? $"Stopped writing the walkthrough: {done} of {written.Stops.Count} stops written"
-            : $"Walkthrough written: {written.Stops.Count} stops");
+        if (reason == "cancelled")
+        {
+            walk.Progress?.Stopped($"Stopped  •  {written.Stops.Count(s => s.Written)} of {written.Stops.Count} written");
+            return;
+        }
+        walk.Progress?.Done();
+        _workbench.StatusBar.ShowMessage($"Walkthrough written: {written.Stops.Count} stops");
     }
 
     private void ShowWalkthroughTab(WalkthroughTab tab)
@@ -547,13 +554,18 @@ public sealed partial class WorkbenchHost
         .. KeyRowOf(CommandIds.CloseActiveEditor, "Close the walkthrough"),
     ]);
 
+    private IEnumerable<KeyRow> AllKeysRow(string commandId, string description) =>
+        _keybindings.Bindings.Where(b => b.CommandId == commandId).Select(b => b.Display).ToList() is { Count: > 0 } keys
+            ? [new KeyRow(string.Join(", ", keys), description)]
+            : [];
+
     private KeyRow[] StopsHelp() =>
     [
         new("Enter", "Show the stop"),
         new("↑ ↓", "Choose a stop"),
         .. KeyRowOf(CommandIds.ToggleViewed, "Mark stop reviewed or not"),
-        .. KeyRowOf(CommandIds.NextStop, "Next stop"),
-        .. KeyRowOf(CommandIds.PreviousStop, "Previous stop"),
+        .. AllKeysRow(CommandIds.NextStop, "Show the next stop"),
+        .. AllKeysRow(CommandIds.PreviousStop, "Show the previous stop"),
         .. KeyRowOf(CommandIds.StopWritingWalkthrough, "Stop writing the walkthrough"),
     ];
 }
