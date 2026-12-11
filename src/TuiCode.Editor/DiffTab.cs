@@ -19,8 +19,8 @@ public sealed class DiffTab : FrameView
 
     private const int MinDigits = 3;
 
-    private static readonly Color DefaultRemoved = new(0x5A, 0x1E, 0x1E);
-    private static readonly Color DefaultInserted = new(0x1E, 0x4A, 0x28);
+    internal static readonly Color DefaultRemoved = new(0x5A, 0x1E, 0x1E);
+    internal static readonly Color DefaultInserted = new(0x1E, 0x4A, 0x28);
     private static readonly Color DefaultComment = new(0x3A, 0x2C, 0x50);
     internal static readonly Color DefaultRemovedText = new(0x8A, 0x2E, 0x2E);
     internal static readonly Color DefaultInsertedText = new(0x2E, 0x72, 0x3E);

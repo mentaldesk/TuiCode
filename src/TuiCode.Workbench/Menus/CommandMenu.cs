@@ -68,6 +68,7 @@ public sealed class CommandMenu
 
         [CommandIds.OpenPullRequest] = 'o', [CommandIds.PullRequestOverview] = 'p', [CommandIds.CreateComment] = 'c',
         [CommandIds.ToggleViewed] = 'v', [CommandIds.SubmitReview] = 's',
+        [CommandIds.GoToWalkthrough] = 'w', [CommandIds.NextStop] = 'n', [CommandIds.PreviousStop] = 'e', [CommandIds.CloseWalkthrough] = 'l',
 
         [CommandIds.ShowHelp] = 'k', [CommandIds.ShowActions] = 's', [CommandIds.ShowMnemonics] = 'm',
         [CommandIds.WatchTutorials] = 't', [CommandIds.ShowDiagnostics] = 'd', [CommandIds.ShowLog] = 'l', [CommandIds.ShowMessages] = 'e', [CommandIds.ShowAbout] = 'a',
@@ -145,6 +146,8 @@ public sealed class CommandMenu
         ("_Review",
         [
             CommandIds.OpenPullRequest, CommandIds.PullRequestOverview,
+            Separator,
+            CommandIds.GoToWalkthrough, CommandIds.NextStop, CommandIds.PreviousStop, CommandIds.CloseWalkthrough,
             Separator,
             CommandIds.CreateComment, CommandIds.ToggleViewed, CommandIds.SubmitReview,
         ]),

@@ -1,0 +1,231 @@
+using MentalDesk.Tui;
+using TuiCode.Abstractions;
+using TuiCode.Workbench.Help;
+using KeyColumn = MentalDesk.Tui.Keys.KeyColumn;
+using KeyRow = MentalDesk.Tui.Keys.KeyRow;
+using TuiCode.Editor;
+using TuiCode.Workbench.Focus;
+using TuiCode.Workbench.Git;
+using TuiCode.Workbench.Navigation;
+using TuiCode.Workbench.Review;
+
+namespace TuiCode.Workbench;
+
+// A walkthrough of the branch's changes (#719): a tab in the editor group, with the Review tab listing its stops.
+public sealed partial class WorkbenchHost
+{
+    private (BranchReview Review, HashSet<int> Reviewed)? _walk;
+
+    internal WalkthroughStore Walkthroughs
+    {
+        get => field ??= WalkthroughStore.ForUser(_workbench.Sidebar.Explorer.Root?.FileSystem ?? new FileSystem());
+        set;
+    }
+
+    private WalkthroughTab? OpenWalkthroughTab => _workbench.Editor.Groups.Walkthrough;
+
+    private void RegisterWalkthroughCommands()
+    {
+        bool Open() => OpenWalkthroughTab is not null;
+        _commands.Register(CommandIds.GoToWalkthrough, "Go to walkthrough", GoToWalkthrough, CommandScope.Global,
+            () => GitRepository.Contains(_workbench.Sidebar.Explorer.Root));
+        _commands.Register(CommandIds.CloseWalkthrough, "Close walkthrough", CloseWalkthrough, CommandScope.Global, Open);
+        _commands.Register(CommandIds.NextStop, "Next stop", () => StepStop(1), CommandScope.Global, Open);
+        _commands.Register(CommandIds.PreviousStop, "Previous stop", () => StepStop(-1), CommandScope.Global, Open);
+
+        var review = _workbench.Sidebar.Review;
+        review.HasWalkthrough = branch => Walkthroughs.Exists(branch);
+        review.WalkthroughActivated += (_, _) => GoToWalkthrough();
+        review.WalkthroughExited += (_, _) =>
+        {
+            CloseWalkthrough();
+            MoveFocus(FocusRegion.Review);
+        };
+        review.StopActivated += (_, stop) =>
+        {
+            if (OpenWalkthroughTab is not { } tab) return;
+            ShowWalkthroughTab(tab);
+            tab.ShowStop(stop, atTitle: true);
+        };
+    }
+
+    /// <summary><c>gw</c>: back to the walkthrough's tab, or opens the branch's walkthrough.</summary>
+    private void GoToWalkthrough()
+    {
+        if (OpenWalkthroughTab is { } open)
+        {
+            ShowWalkthroughTab(open);
+            return;
+        }
+        var reviewView = _workbench.Sidebar.Review;
+        if (reviewView.Review is { Changes.Count: > 0 } loaded)
+        {
+            OpenWalkthrough(loaded);
+            return;
+        }
+        WhenDone(reviewView.Refresh(), () =>
+        {
+            if (reviewView.Review is { Changes.Count: > 0 } reloaded) OpenWalkthrough(reloaded);
+            else _workbench.StatusBar.ShowMessage(reviewView.Review is null ? "Not a git repository" : "No changes to walk through");
+        });
+    }
+
+    private void OpenWalkthrough(BranchReview review)
+    {
+        if (Walkthroughs.Read(review) is not { } walkthrough)
+        {
+            _workbench.StatusBar.ShowMessage($"No walkthrough for this branch yet ({Walkthroughs.PathFor(review)})");
+            return;
+        }
+
+        var changes = review.Changes.ToDictionary(c => c.Path, StringComparer.Ordinal);
+        var listed = walkthrough.Paths.Where(changes.ContainsKey).Select(path => changes[path]).ToList();
+        var bases = listed.ToDictionary(c => c.Path, c => c.Kind == GitChangeKind.Added
+            ? Task.FromResult(GitResult<string?>.Success(null))
+            : Task.Run(() => _git.ShowRepoFileAsync(review.RepoRoot, c.OldPath ?? c.Path, review.MergeBase)));
+        WhenDone(Task.WhenAll(bases.Values), () =>
+        {
+            if (bases.Values.Select(t => t.Result.Error).FirstOrDefault(e => e is not null) is { } error)
+            {
+                _workbench.StatusBar.ShowMessage(error, Severity.Error);
+                return;
+            }
+            if (OpenWalkthroughTab is { } opened)
+            {
+                ShowWalkthroughTab(opened);
+                return;
+            }
+            var files = listed.ToDictionary(c => c.Path,
+                c => new FileDiff(c.Path, bases[c.Path].Result.Value is { } text ? DiffTab.SplitLines(text) : [],
+                    WorkingLines(review, c), deleted: c.Kind == GitChangeKind.Deleted),
+                StringComparer.Ordinal);
+            var intro = review.PullRequest is null ? review.Branch : review.TitleLine;
+            var tab = new WalkthroughTab(walkthrough, files, "Walkthrough", intro, _workbench.Editor.Groups.Syntax);
+            var reviewed = new HashSet<int>(Walkthroughs.Reviewed(review));
+            _walk = (review, reviewed);
+            tab.StopChanged += (_, stop) => _workbench.Sidebar.Review.SelectStop(stop);
+            tab.Closed += (_, _) =>
+            {
+                _walk = null;
+                _workbench.Sidebar.Review.ExitWalkthrough();
+            };
+            _workbench.Editor.Group.OpenWalkthrough(tab);
+            _workbench.Sidebar.Review.ShowWalkthrough(walkthrough, reviewed, 0);
+            MoveFocus(FocusRegion.Walkthrough);
+        });
+    }
+
+    private IReadOnlyList<string> WorkingLines(BranchReview review, GitChange change)
+    {
+        if (change.Kind == GitChangeKind.Deleted) return [];
+        var fs = _workbench.Sidebar.Explorer.Root?.FileSystem ?? new FileSystem();
+        var file = fs.FileInfo.New(fs.Path.Combine(review.RepoRoot, change.Path));
+        if (_workbench.Editor.Groups.Tabs.FirstOrDefault(t => t.File.FullName == file.FullName) is { } tab) return tab.Lines;
+        return file.Exists ? DiffTab.ReadLines(file) : [];
+    }
+
+    private void ShowWalkthroughTab(WalkthroughTab tab)
+    {
+        if (_workbench.Editor.Groups.Holding(tab) is { } group)
+        {
+            _workbench.Editor.Groups.Focused = group;
+            group.Value = tab;
+        }
+        MoveFocus(FocusRegion.Walkthrough);
+    }
+
+    private void CloseWalkthrough()
+    {
+        if (OpenWalkthroughTab is { } tab) _workbench.Editor.Groups.Holding(tab)?.Close([tab]);
+    }
+
+    private void StepStop(int direction)
+    {
+        if (OpenWalkthroughTab is not { } tab) return;
+        var stop = tab.Stop + direction;
+        if (stop < 0 || stop > tab.Walkthrough.Stops.Count)
+        {
+            _workbench.StatusBar.ShowMessage(direction > 0 ? "Last stop in the walkthrough" : "This is the introduction");
+            return;
+        }
+        tab.ShowStop(stop, atTitle: true);
+    }
+
+    /// <summary>The stop Space marks reviewed: the one the walkthrough's tab shows, or the one selected in the Review tab.</summary>
+    private int? StopToMark() => _focus.Region switch
+    {
+        FocusRegion.Walkthrough => _workbench.Editor.Group.ActiveWalkthroughTab is { Stop: > 0 and var stop } ? stop : null,
+        FocusRegion.Review when _workbench.Sidebar.Review is { InWalkthrough: true, SelectedStop: > 0 and var stop } => stop,
+        _ => null,
+    };
+
+    private bool StopIsReviewed(int stop) => _walk?.Reviewed.Contains(stop) == true;
+
+    /// <summary>
+    /// Space on a stop: marks it reviewed, or not. From the walkthrough's tab, marking it moves on to the next stop
+    /// that isn't, as <c>tv</c> does in a review diff.
+    /// </summary>
+    private void ToggleReviewed(int stop)
+    {
+        if (_walk is not { } walk) return;
+        var (review, reviewed) = walk;
+        var mark = !reviewed.Remove(stop);
+        if (mark) reviewed.Add(stop);
+        Walkthroughs.SetReviewed(review, stop, mark);
+        _workbench.Sidebar.Review.SetReviewed(reviewed);
+        if (!mark || _focus.Region != FocusRegion.Walkthrough || OpenWalkthroughTab is not { } tab) return;
+        var count = tab.Walkthrough.Stops.Count;
+        var next = Enumerable.Range(1, count).Select(i => (stop + i - 1) % count + 1).FirstOrDefault(s => !reviewed.Contains(s));
+        if (next == 0)
+        {
+            _workbench.StatusBar.ShowMessage("All stops reviewed");
+            return;
+        }
+        tab.ShowStop(next, atTitle: true);
+    }
+
+    private void OpenWalkthroughLine(WalkthroughTarget target)
+    {
+        if (_walk is not { Review: var review }) return;
+        var fs = _workbench.Sidebar.Explorer.Root?.FileSystem ?? new FileSystem();
+        var path = fs.Path.Combine(review.RepoRoot, target.Path);
+        if (!fs.File.Exists(path))
+        {
+            _workbench.StatusBar.ShowMessage("Deleted in this branch");
+            return;
+        }
+        var line = Math.Max(0, target.Line - 1);
+        EditorTab tab;
+        _suppressHistory = true;
+        try
+        {
+            tab = _workbench.Editor.Open(fs.FileInfo.New(path));
+            tab.MoveCursor(line, 0);
+            tab.RevealLines(line, line);
+        }
+        finally { _suppressHistory = false; }
+        MoveFocus(FocusRegion.Editor);
+        _history.Visit(new CursorLocation(tab.File.FullName, tab.CursorRow, 0), explicitJump: true);
+    }
+
+    private KeyColumn WalkthroughHelp() => HelpSheet.Place("Walkthrough",
+    [
+        .. KeyRowOf(CommandIds.NextChange, "Next change, then the next stop"),
+        .. KeyRowOf(CommandIds.PreviousChange, "Previous change"),
+        .. KeyRowOf(CommandIds.NextStop, "Next stop"),
+        .. KeyRowOf(CommandIds.PreviousStop, "Previous stop"),
+        .. KeyRowOf(CommandIds.ToggleViewed, "Mark stop reviewed or not"),
+        new("Enter", "Go to the line, or open what's under it"),
+        new("↑ ↓ PgUp PgDn", "Move through the stop"),
+        .. KeyRowOf(CommandIds.CloseActiveEditor, "Close the walkthrough"),
+    ]);
+
+    private KeyRow[] StopsHelp() =>
+    [
+        new("Enter", "Show the stop"),
+        new("↑ ↓", "Choose a stop"),
+        .. KeyRowOf(CommandIds.ToggleViewed, "Mark stop reviewed or not"),
+        .. KeyRowOf(CommandIds.NextStop, "Next stop"),
+        .. KeyRowOf(CommandIds.PreviousStop, "Previous stop"),
+    ];
+}
