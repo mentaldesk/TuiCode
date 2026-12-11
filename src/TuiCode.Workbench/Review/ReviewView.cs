@@ -213,7 +213,7 @@ public sealed class ReviewView : View
         };
         _reviewed = new VerbatimLabel { X = 0, Y = Pos.AnchorEnd(3), Width = Dim.Fill(), Text = string.Empty, Visible = false };
         _writing = new VerbatimLabel { X = 0, Y = Pos.AnchorEnd(4), Width = Dim.Fill(), Text = string.Empty, Visible = false };
-        _stops = new StopsView { X = 0, Y = 1, Width = Dim.Fill(), Height = Dim.Fill(3), Visible = false };
+        _stops = new StopsView { Icons = icons, X = 0, Y = 1, Width = Dim.Fill(), Height = Dim.Fill(3), Visible = false };
         _stops.Chosen += (_, stop) => StopActivated?.Invoke(this, stop);
         _stops.LeftTop += (_, _) => FirstButton()?.SetFocus();
         _stops.LeftBottom += (_, _) => _exitWalkthrough.SetFocus();
@@ -442,11 +442,11 @@ public sealed class ReviewView : View
     }
 
     /// <summary>Lists <paramref name="walkthrough"/>'s stops in place of the files (#719), <paramref name="stop"/> selected.</summary>
-    public void ShowWalkthrough(Walkthrough walkthrough, IReadOnlySet<int> reviewed, int stop)
+    public void ShowWalkthrough(Walkthrough walkthrough, StopMarks marks, int stop)
     {
         var listHadFocus = _files.HasFocus || _walkthrough.HasFocus;
         InWalkthrough = true;
-        _stops.Show(walkthrough, reviewed);
+        _stops.Show(walkthrough, marks);
         _stops.Select(stop);
         _files.Visible = false;
         _stops.Visible = true;
@@ -473,9 +473,9 @@ public sealed class ReviewView : View
 
     public void SelectStop(int stop) => _stops.Select(stop);
 
-    public void SetReviewed(IReadOnlySet<int> reviewed)
+    public void SetStopMarks(StopMarks marks)
     {
-        _stops.SetReviewed(reviewed);
+        _stops.SetMarks(marks);
         LayoutFoot();
     }
 

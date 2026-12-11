@@ -4201,16 +4201,18 @@ public sealed partial class WorkbenchHost : IDisposable
         }
     }
 
-    /// <summary>
-    /// Toggle viewed on a folder (#399): marks every file under it viewed, or unmarks them all when they already are.
-    /// If GitHub refuses any, the tab reloads to show what it holds.
-    /// </summary>
+    /// <summary>Toggle viewed on a folder (#399): marks every file under it viewed, or unmarks them all when they already are.</summary>
     private void ToggleFolderViewed(BranchReview review, string folder)
     {
-        var tab = _workbench.Sidebar.Review;
         var paths = review.FilesUnder(folder);
         var viewed = !paths.All(review.IsViewed);
-        var targets = viewed ? [.. paths.Where(p => !review.IsViewed(p))] : paths;
+        SetFilesViewed(review, viewed ? [.. paths.Where(p => !review.IsViewed(p))] : paths, viewed);
+    }
+
+    /// <summary>Marks <paramref name="targets"/> viewed or not, four at a time on GitHub; if it refuses any, the tab reloads to show what it holds.</summary>
+    private void SetFilesViewed(BranchReview review, IReadOnlyList<string> targets, bool viewed)
+    {
+        var tab = _workbench.Sidebar.Review;
         if (review.PullRequest is not { } pullRequest)
         {
             tab.LocalViewed?.Set(review, targets, viewed);

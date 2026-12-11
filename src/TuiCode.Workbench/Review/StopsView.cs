@@ -1,8 +1,19 @@
 using System.Globalization;
 using TuiCode.Abstractions;
 using TuiCode.Editor;
+using Terminal.Gui.Configuration;
+using Terminal.Gui.Text;
+using TuiCode.Icons;
 
 namespace TuiCode.Workbench.Review;
+
+/// <summary>What the stops list says beside each stop's title.</summary>
+/// <param name="Changed">Stops marked reviewed whose code has changed since.</param>
+/// <param name="Threads">The review threads on each stop's lines.</param>
+public sealed record StopMarks(IReadOnlySet<int> Reviewed, IReadOnlySet<int> Changed, IReadOnlyDictionary<int, IReadOnlyList<GitHubReviewThread>> Threads)
+{
+    public static readonly StopMarks None = new(new HashSet<int>(), new HashSet<int>(), new Dictionary<int, IReadOnlyList<GitHubReviewThread>>());
+}
 
 /// <summary>The Review tab's list in walkthrough mode (#719): the introduction, then each stop under its part.</summary>
 public sealed class StopsView : View
@@ -10,7 +21,7 @@ public sealed class StopsView : View
     private sealed record Row(int? Stop, string Part);
 
     private List<Row> _rows = [];
-    private IReadOnlySet<int> _reviewed = new HashSet<int>();
+    private StopMarks _marks = StopMarks.None;
     private int _selected;
     private int _top;
 
@@ -39,6 +50,10 @@ public sealed class StopsView : View
 
     public Walkthrough? Walkthrough { get; private set; }
 
+    public FileIcons? Icons { get; init; }
+
+    public StopMarks Marks => _marks;
+
     /// <summary>While the agent writes the walkthrough, a stop it has only outlined is marked <c>◌</c>.</summary>
     public bool Writing
     {
@@ -65,10 +80,10 @@ public sealed class StopsView : View
     /// <summary>The rows as drawn, for tests: the mark, number and title of a stop, or a part's name.</summary>
     public IReadOnlyList<string> Lines => [.. _rows.Select(r => RowText(r, int.MaxValue))];
 
-    public void Show(Walkthrough walkthrough, IReadOnlySet<int> reviewed)
+    public void Show(Walkthrough walkthrough, StopMarks marks)
     {
         Walkthrough = walkthrough;
-        _reviewed = reviewed;
+        _marks = marks;
         _rows = [new Row(0, string.Empty)];
         var part = string.Empty;
         foreach (var stop in walkthrough.Stops)
@@ -80,11 +95,11 @@ public sealed class StopsView : View
         Select(Math.Min(_selected, walkthrough.Stops.Count));
     }
 
-    public bool IsReviewed(int stop) => _reviewed.Contains(stop);
+    public bool IsReviewed(int stop) => _marks.Reviewed.Contains(stop);
 
-    public void SetReviewed(IReadOnlySet<int> reviewed)
+    public void SetMarks(StopMarks marks)
     {
-        _reviewed = reviewed;
+        _marks = marks;
         SetNeedsDraw();
     }
 
@@ -147,28 +162,46 @@ public sealed class StopsView : View
             var attribute = row is null ? normal
                 : row.Stop is null ? faint with { Style = faint.Style | TextStyle.Bold }
                 : row.Stop == _selected ? selected
-                : _reviewed.Contains(row.Stop.Value) || !IsWritten(row.Stop.Value) ? faint
+                : IsReviewed(row.Stop.Value) || !IsWritten(row.Stop.Value) ? faint
                 : normal;
             SetAttribute(attribute);
             Move(0, y);
             AddStr(new string(' ', Viewport.Width));
             if (row is null) continue;
-            var badge = Badge(row);
-            var text = RowText(row, Viewport.Width - (badge.Length > 0 ? badge.Length + 1 : 0));
+            var badges = row.Stop is > 0 and var stop ? Badges(stop, row.Stop == _selected ? attribute : normal) : [];
+            var width = badges.Sum(b => b.Text.GetColumns() + 1);
             Move(0, y);
-            AddStr(text);
-            if (badge.Length == 0) continue;
-            SetAttribute(row.Stop == _selected ? attribute : WarningColour.On(normal));
-            Move(Viewport.Width - badge.Length, y);
-            AddStr(badge);
+            AddStr(RowText(row, Viewport.Width - width));
+            var x = Viewport.Width - width;
+            foreach (var (text, color) in badges)
+            {
+                Move(++x, y);
+                SetAttribute(color);
+                AddStr(text);
+                x += text.GetColumns();
+            }
         }
         return true;
     }
 
     private bool IsWritten(int stop) => !Writing || stop == 0 || Walkthrough!.Stops[stop - 1].Written;
 
-    private string Badge(Row row) =>
-        row.Stop is > 0 and var stop && Walkthrough!.Stops[stop - 1].Asks is > 0 and var asks ? $"●{asks}" : string.Empty;
+    /// <summary>What follows a stop's title: <c>changed</c>, its threads, then its Worth a look and Fix flags.</summary>
+    private List<(string Text, Terminal.Gui.Drawing.Attribute Color)> Badges(int stop, Terminal.Gui.Drawing.Attribute row)
+    {
+        var badges = new List<(string, Terminal.Gui.Drawing.Attribute)>();
+        if (_marks.Changed.Contains(stop))
+            badges.Add((ReviewRow.ChangedMark, SchemeManager.TryGetScheme("Accent", out var accent) ? row with { Foreground = accent.HotNormal.Foreground } : row));
+        if (_marks.Threads.TryGetValue(stop, out var threads) && threads.Count > 0)
+        {
+            var open = threads.Count(t => !t.Resolved);
+            var style = row with { Style = row.Style | (open > 0 ? TextStyle.Bold : TextStyle.Faint) };
+            var count = (open > 0 ? open : threads.Count).ToString(CultureInfo.InvariantCulture);
+            badges.Add((Icons?.ForThreads(open > 0) is { } icon ? $"{icon.Glyph} {count}" : $"{(open > 0 ? "●" : "○")} {count}", style));
+        }
+        if (Walkthrough!.Stops[stop - 1].Asks is > 0 and var asks) badges.Add(($"●{asks}", stop == _selected ? row : WarningColour.On(row)));
+        return badges;
+    }
 
     private string RowText(Row row, int width)
     {
@@ -176,7 +209,7 @@ public sealed class StopsView : View
         if (row.Stop is not { } stop) return BranchReview.Truncate(row.Part, width);
         if (stop == 0) return BranchReview.Truncate("  Introduction", width);
         var digits = walkthrough.Stops.Count.ToString(CultureInfo.InvariantCulture).Length;
-        var mark = _reviewed.Contains(stop) ? "✓" : !IsWritten(stop) ? "◌" : " ";
+        var mark = IsReviewed(stop) ? "✓" : !IsWritten(stop) ? "◌" : " ";
         var title = walkthrough.Stops[stop - 1].Title;
         return BranchReview.Truncate($"{mark} {stop.ToString(CultureInfo.InvariantCulture).PadLeft(digits)} {title}", width);
     }

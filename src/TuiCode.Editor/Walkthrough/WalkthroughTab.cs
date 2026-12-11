@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MentalDesk.Tui;
 using System.Globalization;
 using Terminal.Gui.Text;
 using TuiCode.Abstractions;
@@ -29,6 +30,9 @@ public sealed class WalkthroughTab : FrameView
     private readonly Dictionary<string, (LineTokenCache? Before, LineTokenCache? After)> _tokens = new(StringComparer.Ordinal);
     private readonly Dictionary<int, (int Current, int Top)> _places = [];
     private readonly HashSet<int> _moreOpen = [];
+    private readonly HashSet<GitHubReviewThread> _expanded = [];
+    private IReadOnlyList<GitHubReviewThread> _threads = [];
+    private IReadOnlyList<DraftComment> _drafts = [];
     private IReadOnlyList<PageRow> _rows = [];
     private IReadOnlyList<int> _changes = [];
     private int _laidWidth = -1;
@@ -90,6 +94,27 @@ public sealed class WalkthroughTab : FrameView
 
     public Walkthrough Walkthrough { get; private set; }
 
+    internal Times Times { get; set; } = new();
+
+    public DraftComment? CurrentDraft => Current?.Draft;
+
+    public GitHubReviewThread? CurrentThread => Current?.Thread;
+
+    /// <summary>Shows the PR's review threads and the draft comments under the code lines they're on.</summary>
+    public void ShowComments(IReadOnlyList<GitHubReviewThread> threads, IReadOnlyList<DraftComment> drafts)
+    {
+        _threads = threads;
+        _drafts = drafts;
+        _expanded.RemoveWhere(thread => !threads.Contains(thread));
+        Relayout(force: true);
+    }
+
+    public void ReplaceThread(GitHubReviewThread thread, GitHubReviewThread updated)
+    {
+        if (_expanded.Remove(thread)) _expanded.Add(updated);
+        ShowComments([.. _threads.Select(t => t == thread ? updated : t)], _drafts);
+    }
+
     public IReadOnlyDictionary<string, FileDiff> Files { get; private set; }
 
     /// <summary>While the agent is writing the walkthrough: the tab says so, and which stops it has only outlined.</summary>
@@ -125,11 +150,12 @@ public sealed class WalkthroughTab : FrameView
         {
             var at = _current;
             if (Current is { Kind: PageRowKind.File }) at++;
-            if (at >= _rows.Count || _rows[at] is not { Kind: PageRowKind.Code, File: { } file }) return null;
+            if (at >= _rows.Count || _rows[at] is not { Kind: PageRowKind.Code or PageRowKind.Comment, File: { } file }) return null;
+            bool Inside(int i) => _rows[i] is { Kind: PageRowKind.Code or PageRowKind.Comment } row && row.File == file;
             var (first, last) = (at, at);
-            while (first > 0 && _rows[first - 1].Kind == PageRowKind.Code && _rows[first - 1].File == file) first--;
-            while (last < _rows.Count - 1 && _rows[last + 1].Kind == PageRowKind.Code && _rows[last + 1].File == file) last++;
-            var places = Enumerable.Range(first, last - first + 1).Select(i => _rows[i].Line.Place).ToList();
+            while (first > 0 && Inside(first - 1)) first--;
+            while (last < _rows.Count - 1 && Inside(last + 1)) last++;
+            var places = Enumerable.Range(first, last - first + 1).Where(i => _rows[i].Kind == PageRowKind.Code).Select(i => _rows[i].Line.Place).ToList();
             var count = (file.IsDeleted ? file.Before : file.After).Count;
             var top = Math.Clamp(places.Min() - 1, 0, Math.Max(0, count - 1));
             return new WalkthroughBlock(file, top, Math.Clamp(places.Max() - 1, top, Math.Max(0, count - 1)));
@@ -234,6 +260,10 @@ public sealed class WalkthroughTab : FrameView
                 if (at < 0) return flag.Path.Length > 0 ? new WalkthroughTarget(flag.Path, flag.Line) : null;
                 ShowChange(at);
                 return null;
+            case { Kind: PageRowKind.Comment, Thread: { } thread }:
+                if (!_expanded.Add(thread)) _expanded.Remove(thread);
+                Relayout(force: true);
+                return null;
             case { Kind: PageRowKind.More }:
                 if (!_moreOpen.Remove(Stop)) _moreOpen.Add(Stop);
                 Relayout(force: true);
@@ -292,7 +322,8 @@ public sealed class WalkthroughTab : FrameView
         var width = Viewport.Width;
         if (!force && width == _laidWidth) return;
         _laidWidth = width;
-        _rows = WalkthroughPage.Lay(Walkthrough, Stop, Files, width, _moreOpen.Contains(Stop), _introTitle, Writing);
+        _rows = WalkthroughPage.Lay(Walkthrough, Stop, Files, width, _moreOpen.Contains(Stop), _introTitle, Writing,
+            new PageComments(_threads, _drafts, _expanded.Contains, Times));
         _changes = WalkthroughPage.ChangeStarts(_rows);
         _current = Math.Clamp(_current, 0, Math.Max(0, _rows.Count - 1));
         ScrollTo(_top);
@@ -347,6 +378,9 @@ public sealed class WalkthroughTab : FrameView
                 case PageRowKind.Code:
                     DrawCode(y, row, styles, index == _current);
                     break;
+                case PageRowKind.Comment:
+                    DrawComment(y, row, normal);
+                    break;
                 case PageRowKind.File:
                     DrawFile(y, row, styles);
                     break;
@@ -395,6 +429,17 @@ public sealed class WalkthroughTab : FrameView
         var cache = line.New is null ? tokens.Before : tokens.After;
         var source = line.New is { } n ? n - 1 : line.Old!.Value - 1;
         DrawText(CodeX, y, CodeWidth, line.Text, tint, cache?.TokensFor(source));
+    }
+
+    private void DrawComment(int y, PageRow row, Attribute normal)
+    {
+        var tint = normal with { Background = ThemeColor("editorCommentsWidget.rangeBackground") ?? DiffTab.DefaultComment };
+        if (row.Thread is { Resolved: true }) tint = tint with { Style = tint.Style | TextStyle.Faint };
+        Fill(1, y, Viewport.Width - 1, tint);
+        var trailing = row.Trailing is { Length: > 0 } t ? $" {t}" : string.Empty;
+        var width = Math.Max(0, Viewport.Width - CodeX - trailing.GetColumns());
+        Write(CodeX, y, Cut(row.Spans[0].Text, width), tint);
+        if (trailing.Length > 0) Write(Viewport.Width - trailing.GetColumns(), y, trailing, tint);
     }
 
     private void DrawFile(int y, PageRow row, Styles styles)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -51,15 +52,18 @@ public sealed class WalkthroughStore(IFileSystem fs, string folder)
         }
     }
 
-    public IReadOnlySet<int> Reviewed(BranchReview review)
+    /// <summary>The stops marked reviewed, each with the fingerprint its code had then (<see cref="WalkthroughPage.Fingerprint"/>).</summary>
+    public IReadOnlyDictionary<int, string> Reviewed(BranchReview review)
     {
-        var stops = new HashSet<int>();
+        var stops = new Dictionary<int, string>();
         try
         {
             var path = ReviewedPath(review);
-            if (!fs.File.Exists(path) || JsonNode.Parse(fs.File.ReadAllText(path)) is not JsonArray numbers) return stops;
-            foreach (var number in numbers)
-                if (number is JsonValue value && value.TryGetValue<int>(out var stop)) stops.Add(stop);
+            if (!fs.File.Exists(path) || JsonNode.Parse(fs.File.ReadAllText(path)) is not JsonObject marks) return stops;
+            foreach (var (key, value) in marks)
+                if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var stop)
+                    && value is JsonValue fingerprint && fingerprint.TryGetValue<string>(out var text))
+                    stops[stop] = text;
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -68,10 +72,12 @@ public sealed class WalkthroughStore(IFileSystem fs, string folder)
         return stops;
     }
 
-    public void SetReviewed(BranchReview review, int stop, bool reviewed)
+    /// <summary>Marks <paramref name="stop"/> reviewed as its code is now, or not reviewed when <paramref name="fingerprint"/> is null.</summary>
+    public void SetReviewed(BranchReview review, int stop, string? fingerprint)
     {
-        var stops = new HashSet<int>(Reviewed(review));
-        if (!(reviewed ? stops.Add(stop) : stops.Remove(stop))) return;
+        var stops = new Dictionary<int, string>(Reviewed(review));
+        if (fingerprint is null) stops.Remove(stop);
+        else stops[stop] = fingerprint;
         var path = ReviewedPath(review);
         try
         {
@@ -80,10 +86,10 @@ public sealed class WalkthroughStore(IFileSystem fs, string folder)
                 if (fs.File.Exists(path)) fs.File.Delete(path);
                 return;
             }
-            var numbers = new JsonArray();
-            foreach (var number in stops.Order()) numbers.Add((JsonNode)number);
+            var marks = new JsonObject();
+            foreach (var (number, mark) in stops.OrderBy(m => m.Key)) marks[number.ToString(CultureInfo.InvariantCulture)] = mark;
             fs.Directory.CreateDirectory(folder);
-            fs.File.WriteAllText(path, numbers.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            fs.File.WriteAllText(path, marks.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

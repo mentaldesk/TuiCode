@@ -1,8 +1,12 @@
+using System.Security.Cryptography;
+using System.Text;
+using MentalDesk.Tui;
 using Terminal.Gui.Text;
+using TuiCode.Abstractions;
 
 namespace TuiCode.Editor;
 
-public enum PageRowKind { Title, Meta, Blank, Prose, Flag, File, Code, Gap, More }
+public enum PageRowKind { Title, Meta, Blank, Prose, Flag, File, Code, Comment, Gap, More }
 
 public enum SpanStyle { Text, Code, Faint, Label, Link }
 
@@ -22,8 +26,19 @@ public sealed record PageRow(PageRowKind Kind)
     /// <summary>On a gap, the stop whose changes it leaves out; on the meta row, the first stop this one builds on.</summary>
     public int? Stop { get; init; }
 
+    /// <summary>On a comment row, the review thread it shows a row of, or the draft.</summary>
+    public GitHubReviewThread? Thread { get; init; }
+
+    public DraftComment? Draft { get; init; }
+
+    public string? Trailing { get; init; }
+
     public bool IsChange => Kind == PageRowKind.Code && Line.IsChange;
 }
+
+/// <summary>The PR's review threads and the draft comments to show under the code lines they're on.</summary>
+public sealed record PageComments(
+    IReadOnlyList<GitHubReviewThread> Threads, IReadOnlyList<DraftComment> Drafts, Func<GitHubReviewThread, bool> Expanded, Times Times);
 
 /// <summary>Lays a walkthrough's stop out as rows at a width (#719): its words wrapped, then its code from the branch's diff.</summary>
 public static class WalkthroughPage
@@ -33,7 +48,7 @@ public static class WalkthroughPage
     /// <param name="stop">0 for the introduction.</param>
     public static IReadOnlyList<PageRow> Lay(
         Walkthrough walkthrough, int stop, IReadOnlyDictionary<string, FileDiff> files, int width, bool moreOpen, string introTitle,
-        bool writing = false)
+        bool writing = false, PageComments? comments = null)
     {
         var rows = new List<PageRow>();
         var prose = Math.Clamp(width - 4, 10, MaxProseWidth);
@@ -73,21 +88,41 @@ public static class WalkthroughPage
         }
 
         var owners = Owners(walkthrough, files);
-        AddBlocks(rows, s, s.Changes, files, owners);
+        AddBlocks(rows, s, s.Changes, files, owners, comments);
         if (s.More.Count > 0)
         {
             var lines = s.More.Sum(r => files.TryGetValue(r.Path, out var f) ? f.Select(r.From, r.To).Count(i => f.Lines[i].IsChange) : 0);
             var names = string.Join(" and ", s.More.Select(r => Name(r.Path)).Distinct());
             rows.Add(Row(PageRowKind.More, new Span($"{(moreOpen ? "▾" : "▸")} More changes like these: {lines} lines in {names}", SpanStyle.Link)));
             rows.Add(new PageRow(PageRowKind.Blank));
-            if (moreOpen) AddBlocks(rows, s, s.More, files, owners);
+            if (moreOpen) AddBlocks(rows, s, s.More, files, owners, comments);
         }
         return rows;
     }
 
+    /// <summary>What a stop's code is now, so a mark made before a push can tell the code has changed since.</summary>
+    public static string Fingerprint(WalkthroughStop stop, IReadOnlyDictionary<string, FileDiff> files)
+    {
+        var text = new StringBuilder();
+        foreach (var range in stop.Changes.Concat(stop.More))
+        {
+            text.Append(range.Path).Append('\n');
+            if (!files.TryGetValue(range.Path, out var file)) continue;
+            foreach (var i in file.Select(range.From, range.To))
+                text.Append((int)file.Lines[i].Kind).Append(file.Lines[i].Text).Append('\n');
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16];
+    }
+
     /// <summary>The rows where a run of changed code lines starts, for next and previous change.</summary>
     public static IReadOnlyList<int> ChangeStarts(IReadOnlyList<PageRow> rows) =>
-        [.. Enumerable.Range(0, rows.Count).Where(i => rows[i].IsChange && (i == 0 || !rows[i - 1].IsChange))];
+        [.. Enumerable.Range(0, rows.Count).Where(i => rows[i].IsChange && !FollowsChange(rows, i))];
+
+    private static bool FollowsChange(IReadOnlyList<PageRow> rows, int i)
+    {
+        while (--i >= 0 && rows[i].Kind == PageRowKind.Comment) { }
+        return i >= 0 && rows[i].IsChange;
+    }
 
     /// <summary>Splits text on backticks into plain and code spans, the only Markdown a walkthrough uses.</summary>
     public static IReadOnlyList<Span> Inline(string text, SpanStyle style)
@@ -137,7 +172,7 @@ public static class WalkthroughPage
     }
 
     private static void AddBlocks(List<PageRow> rows, WalkthroughStop stop, IReadOnlyList<WalkthroughRange> ranges,
-        IReadOnlyDictionary<string, FileDiff> files, IReadOnlyDictionary<(string Path, int Index), int> owners)
+        IReadOnlyDictionary<string, FileDiff> files, IReadOnlyDictionary<(string Path, int Index), int> owners, PageComments? comments)
     {
         foreach (var run in Runs(ranges))
         {
@@ -163,10 +198,20 @@ public static class WalkthroughPage
                 var line = file.Lines[picked[k]];
                 var flag = line.New is { } n ? stop.Flags.FirstOrDefault(f => f.Path == path && f.Line == n) : null;
                 rows.Add(new PageRow(PageRowKind.Code) { File = file, Line = line, Flag = flag });
+                if (comments is not null && line.New is { } at && !file.IsDeleted) AddComments(rows, comments, file, line, at);
             }
             if (picked.Count == 0) rows.Add(Row(PageRowKind.Prose, new Span("No changes in these lines", SpanStyle.Faint)));
             rows.Add(new PageRow(PageRowKind.Blank));
         }
+    }
+
+    private static void AddComments(List<PageRow> rows, PageComments comments, FileDiff file, DiffLine line, int at)
+    {
+        foreach (var thread in comments.Threads.Where(t => t.Path == file.Path && t.Line == at))
+        foreach (var row in ReviewThreadRows.For(thread, comments.Expanded(thread), comments.Times))
+            rows.Add(new PageRow(PageRowKind.Comment) { File = file, Line = line, Thread = thread, Spans = [new Span(row.Text)], Trailing = row.Trailing });
+        foreach (var draft in comments.Drafts.Where(d => d.Path == file.Path && d.Line == at))
+            rows.Add(new PageRow(PageRowKind.Comment) { File = file, Line = line, Draft = draft, Spans = [new Span(ReviewThreadRows.ForDraft(draft).Text)] });
     }
 
     private static List<List<WalkthroughRange>> Runs(IReadOnlyList<WalkthroughRange> ranges)
