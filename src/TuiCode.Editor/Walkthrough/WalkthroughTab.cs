@@ -101,8 +101,28 @@ public sealed class WalkthroughTab : FrameView
             if (field == value) return;
             field = value;
             Relayout(force: true);
+            Spin();
         }
     }
+
+    private static readonly SpinnerStyle Spinner = new SpinnerStyle.Dots();
+    private int _frame;
+    private bool _spinning;
+    private bool _disposed;
+
+    private void Spin()
+    {
+        if (_spinning || !Writing || App is not { } app) return;
+        _spinning = true;
+        app.AddTimeout(TimeSpan.FromMilliseconds(Spinner.SpinDelay), () =>
+        {
+            _frame++;
+            _spinning = Writing && !_disposed;
+            if (_rows.Skip(_top).Take(PageHeight).Any(r => r.Busy)) SetNeedsDraw();
+            return _spinning;
+        });
+    }
+
 
     /// <summary>Takes up a newer copy of the walkthrough, staying on the stop and row it was on.</summary>
     public void Update(Walkthrough walkthrough, IReadOnlyDictionary<string, FileDiff> files)
@@ -324,6 +344,7 @@ public sealed class WalkthroughTab : FrameView
 
     protected override bool OnDrawingContent(DrawContext? context)
     {
+        Spin();
         var normal = GetAttributeForRole(VisualRole.Editable);
         var faint = normal with { Style = normal.Style | TextStyle.Faint };
         var styles = new Styles(
@@ -360,6 +381,10 @@ public sealed class WalkthroughTab : FrameView
                     break;
                 case PageRowKind.Title:
                     DrawSpans(2, y, Viewport.Width - 2, row.Spans, styles, styles.Strong);
+                    break;
+                case var _ when row.Busy && Writing:
+                    Write(2, y, Spinner.Sequence[_frame % Spinner.Sequence.Length], normal);
+                    DrawSpans(4, y, Viewport.Width - 4, row.Spans, styles, normal);
                     break;
                 default:
                     DrawSpans(2, y, Viewport.Width - 2, row.Spans, styles, normal);
@@ -551,6 +576,7 @@ public sealed class WalkthroughTab : FrameView
 
     protected override void Dispose(bool disposing)
     {
+        _disposed = true;
         if (disposing) Closed?.Invoke(this, EventArgs.Empty);
         base.Dispose(disposing);
     }

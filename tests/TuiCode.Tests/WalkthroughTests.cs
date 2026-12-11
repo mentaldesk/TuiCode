@@ -194,7 +194,7 @@ public class WalkthroughTests
     }
 
     [Fact]
-    public void While_it_s_being_written_the_page_says_how_far_it_has_got_and_which_stops_are_still_to_come()
+    public void While_it_s_being_written_the_page_says_how_far_it_has_got_beside_a_spinner()
     {
         var walkthrough = Walkthrough.Parse(Json.Replace("\"title\": \"Uploads\",", "\"title\": \"Uploads\", \"written\": false,"))!;
 
@@ -203,10 +203,13 @@ public class WalkthroughTests
         var stopped = WalkthroughPage.Lay(walkthrough, 2, Files(), 80, moreOpen: false, "intro");
         var empty = WalkthroughPage.Lay(new Walkthrough(null, [], []), 0, Files(), 80, moreOpen: false, "intro", writing: true);
 
-        Assert.Equal("Writing: 1 of 2 stops written", Text(intro.First(r => r.Kind == PageRowKind.Meta)));
+        Assert.Equal("Writing… 1 of 2 stops written", Text(intro.First(r => r.Kind == PageRowKind.Meta)));
         Assert.Equal("Being written…", Text(outlined.First(r => r.Kind == PageRowKind.Prose)));
         Assert.Equal("Not written: the writing stopped before this stop.", Text(stopped.First(r => r.Kind == PageRowKind.Prose)));
         Assert.Equal("Writing the outline…", Text(empty.First(r => r.Kind == PageRowKind.Meta)));
+        Assert.True(empty.First(r => r.Kind == PageRowKind.Meta).Busy);
+        Assert.True(outlined.First(r => r.Kind == PageRowKind.Prose).Busy);
+        Assert.DoesNotContain(stopped, r => r.Busy);
     }
 
     [Fact]

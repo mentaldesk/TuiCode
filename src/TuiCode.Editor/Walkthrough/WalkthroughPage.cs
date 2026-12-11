@@ -12,6 +12,9 @@ public sealed record PageRow(PageRowKind Kind)
 {
     public IReadOnlyList<Span> Spans { get; init; } = [];
 
+    /// <summary>Says something is under way, so it's drawn after a spinner.</summary>
+    public bool Busy { get; init; }
+
     /// <summary>The flag a <see cref="PageRowKind.Flag"/> row shows, or the one on a code row's line.</summary>
     public WalkthroughFlag? Flag { get; init; }
 
@@ -45,9 +48,9 @@ public static class WalkthroughPage
             rows.Add(Row(PageRowKind.Meta, new Span(writing switch
             {
                 true when walkthrough.Stops.Count == 0 => "Writing the outline…",
-                true => $"Writing: {written} of {walkthrough.Stops.Count} stops written",
+                true => $"Writing… {written} of {walkthrough.Stops.Count} stops written",
                 _ => $"{walkthrough.Stops.Count} stops{head}",
-            }, SpanStyle.Faint)));
+            }, SpanStyle.Faint)) with { Busy = writing });
             rows.Add(new PageRow(PageRowKind.Blank));
             foreach (var paragraph in walkthrough.Intro) AddProse(rows, paragraph, prose, SpanStyle.Text);
             return rows;
@@ -60,7 +63,8 @@ public static class WalkthroughPage
             meta.AddRange([new Span($"{(s.Part.Length > 0 ? "  •  " : "")}builds on ", SpanStyle.Faint), new Span(string.Join(", ", s.Builds.Select(b => $"stop {b}")), SpanStyle.Link)]);
         rows.Add(new PageRow(PageRowKind.Meta) { Spans = meta, Stop = s.Builds.Count > 0 ? s.Builds[0] : null });
         rows.Add(new PageRow(PageRowKind.Blank));
-        if (!s.Written) AddProse(rows, writing ? "Being written…" : "Not written: the writing stopped before this stop.", prose, SpanStyle.Faint);
+        if (!s.Written && writing) rows.AddRange([new PageRow(PageRowKind.Prose) { Spans = [new Span("Being written…", SpanStyle.Faint)], Busy = true }, new PageRow(PageRowKind.Blank)]);
+        else if (!s.Written) AddProse(rows, "Not written: the writing stopped before this stop.", prose, SpanStyle.Faint);
         if (s.Why.Length > 0) AddProse(rows, s.Why, prose, SpanStyle.Faint);
         foreach (var note in s.Notes) AddProse(rows, note, prose, SpanStyle.Text);
         foreach (var flag in s.Flags)

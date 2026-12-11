@@ -1,3 +1,4 @@
+using MentalDesk.Tui.Working;
 using System.Globalization;
 using System.Text;
 using Terminal.Gui.Configuration;
@@ -36,7 +37,7 @@ public sealed class ReviewView : View
     private readonly Button _walkthrough;
     private readonly Button _exitWalkthrough;
     private readonly VerbatimLabel _reviewed;
-    private readonly VerbatimLabel _writing;
+    private readonly WorkLine _writing;
     private readonly StopsView _stops;
     private readonly Line _rule;
     private readonly TreeView<ReviewNode> _files;
@@ -119,15 +120,18 @@ public sealed class ReviewView : View
     /// <summary>What the foot says in walkthrough mode, e.g. <c>Reviewed 3 of 14</c>.</summary>
     public string ReviewedText => _reviewed.Text;
 
-    public string WritingText => _writing.Visible ? _writing.Text : string.Empty;
+    public string WritingText => _writing.Says;
 
-    /// <summary>Says how far the agent has got writing the walkthrough, or nothing once it's stopped.</summary>
-    public void ShowWriting(string? progress)
+    public bool WritingSpins => _writing.Spinning;
+
+    /// <summary>The foot's line saying how far the agent has got writing the walkthrough, with a spinner once it's taken a moment.</summary>
+    public Work StartWriting(string text, (string Text, Action Run)? stop)
     {
-        _writing.Text = progress ?? string.Empty;
-        _stops.Writing = progress is not null;
-        LayoutFoot();
+        _stops.Writing = true;
+        return _writing.Start(text, stop);
     }
+
+    public void WritingEnded() => _stops.Writing = false;
 
     public bool HasWalkthroughButton => _walkthrough.Visible;
 
@@ -212,7 +216,8 @@ public sealed class ReviewView : View
             WalkthroughExited?.Invoke(this, EventArgs.Empty);
         };
         _reviewed = new VerbatimLabel { X = 0, Y = Pos.AnchorEnd(3), Width = Dim.Fill(), Text = string.Empty, Visible = false };
-        _writing = new VerbatimLabel { X = 0, Y = Pos.AnchorEnd(4), Width = Dim.Fill(), Text = string.Empty, Visible = false };
+        _writing = new WorkLine { Y = Pos.AnchorEnd(4) };
+        _writing.VisibleChanged += (_, _) => _stops.Height = Dim.Fill(_writing.Visible ? 4 : 3);
         _stops = new StopsView { X = 0, Y = 1, Width = Dim.Fill(), Height = Dim.Fill(3), Visible = false };
         _stops.Chosen += (_, stop) => StopActivated?.Invoke(this, stop);
         _stops.LeftTop += (_, _) => FirstButton()?.SetFocus();
@@ -409,8 +414,8 @@ public sealed class ReviewView : View
     private void LayoutFoot()
     {
         _exitWalkthrough.Visible = InWalkthrough;
-        _reviewed.Visible = InWalkthrough;
-        _writing.Visible = InWalkthrough && _writing.Text.Length > 0;
+        _reviewed.Visible = InWalkthrough && _stops.Walkthrough is { Stops.Count: > 0 };
+        if (!InWalkthrough) _writing.Visible = false;
         _stops.Height = Dim.Fill(_writing.Visible ? 4 : 3);
         _reviewed.Text = _stops.Walkthrough is { } walkthrough
             ? $"Reviewed {walkthrough.Stops.Count(s => _stops.IsReviewed(s.Number))} of {walkthrough.Stops.Count}"
@@ -462,7 +467,7 @@ public sealed class ReviewView : View
         var stopsHadFocus = _stops.HasFocus || _exitWalkthrough.HasFocus;
         InWalkthrough = false;
         _stops.Visible = false;
-        _writing.Text = string.Empty;
+        _writing.Visible = false;
         _stops.Writing = false;
         _canWalkThrough = Review is { Changes.Count: > 0 } review && CanWalkThrough?.Invoke(review) == true;
         _files.Visible = Review is { Changes.Count: > 0 };
