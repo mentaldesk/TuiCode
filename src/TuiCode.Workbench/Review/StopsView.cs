@@ -7,9 +7,7 @@ using TuiCode.Icons;
 
 namespace TuiCode.Workbench.Review;
 
-/// <summary>What the stops list says beside each stop's title.</summary>
-/// <param name="Changed">Stops marked reviewed whose code has changed since.</param>
-/// <param name="Threads">The review threads on each stop's lines.</param>
+/// <summary>What the stops list says beside each stop: reviewed, changed since it was, and its threads.</summary>
 public sealed record StopMarks(IReadOnlySet<int> Reviewed, IReadOnlySet<int> Changed, IReadOnlyDictionary<int, IReadOnlyList<GitHubReviewThread>> Threads)
 {
     public static readonly StopMarks None = new(new HashSet<int>(), new HashSet<int>(), new Dictionary<int, IReadOnlyList<GitHubReviewThread>>());
@@ -79,6 +77,8 @@ public sealed class StopsView : View
 
     /// <summary>The rows as drawn, for tests: the mark, number and title of a stop, or a part's name.</summary>
     public IReadOnlyList<string> Lines => [.. _rows.Select(r => RowText(r, int.MaxValue))];
+
+    internal string BadgeText(int stop) => string.Join(" ", Badges(stop, default).Select(b => b.Text));
 
     public void Show(Walkthrough walkthrough, StopMarks marks)
     {

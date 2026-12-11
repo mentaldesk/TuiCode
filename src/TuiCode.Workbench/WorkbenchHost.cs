@@ -326,7 +326,12 @@ public sealed partial class WorkbenchHost : IDisposable
         _workbench.Sidebar.Review.FileActivated += (_, e) => OpenReviewDiff(e.Review, e.Change);
         _workbench.Sidebar.Review.PullRequestActivated += (_, review) => OpenOverview(review);
         _workbench.Sidebar.Review.OutdatedThreadsActivated += (_, e) => OpenOutdatedThreads(e.Review, e.Node);
-        _workbench.Sidebar.Review.ThreadsLoaded += (_, review) => ShowCommentsInOpenDiffs(review);
+        _workbench.Sidebar.Review.ThreadsLoaded += (_, review) =>
+        {
+            ShowCommentsInOpenDiffs(review);
+            if (_walk is { } walk && OpenWalkthroughTab is { } tab) ShowStopMarks(walk, tab);
+            ShowWalkthroughComments();
+        };
         // The review pane rebuilds on a save, a sidebar switch and each stage of its background load, which
         // can take Terminal.Gui's focus with it; nobody asked it to, so the keys go back (#228).
         _workbench.Sidebar.Review.Refreshed += (_, _) => SettleFocusAfterRedraw();
@@ -375,7 +380,7 @@ public sealed partial class WorkbenchHost : IDisposable
         _focus.Register(FocusRegion.Diff, () => Take(editor.Group.ActiveDiffTab),
             focused => editor.GroupOf(focused as View)?.ActiveDiffTab is { } diff && Owns(diff, focused) && !OnFindBar(focused));
         _focus.Register(FocusRegion.Walkthrough, () => Take(editor.Group.ActiveWalkthroughTab),
-            focused => editor.GroupOf(focused as View)?.ActiveWalkthroughTab is { } walkthrough && Owns(walkthrough, focused));
+            focused => editor.GroupOf(focused as View)?.ActiveWalkthroughTab is { } walkthrough && Owns(walkthrough, focused) && !OnFindBar(focused));
         _focus.Register(FocusRegion.Editor, () => Take(editor.Group.Value, editor.Group.FocusActive),
             focused => editor.GroupOf(focused as View) is { ActiveDiffTab: null, ActiveWalkthroughTab: null } group
                 && !OnTabStrip(group, focused) && !OnFindBar(focused));
@@ -725,8 +730,7 @@ public sealed partial class WorkbenchHost : IDisposable
         _commands.Register(CommandIds.OpenWorktree, "Open worktree", () => AskBeforeSwitchingFolder(OpenWorktree));
         _commands.Register(CommandIds.PullRequestOverview, "PR overview", ShowPullRequestOverview, CommandScope.Global, Reviewing);
         _commands.Register(CommandIds.SubmitReview, "Submit review", SubmitReview, CommandScope.Global, Reviewing);
-        _commands.Register(CommandIds.CreateComment, "Create comment", CreateComment, CommandScope.Diff,
-            () => Reviewing() && _focus.Region != FocusRegion.Walkthrough);
+        _commands.Register(CommandIds.CreateComment, "Create comment", CreateComment, CommandScope.Diff, Reviewing);
         // Global so that it reaches both the Review tab and a review diff (#398); disabled everywhere else, so Space still types.
         _commands.Register(CommandIds.ToggleViewed, "Mark viewed or not", ToggleViewed, CommandScope.Global, CanToggleViewed,
             () => StopToMark() is { } stop ? StopIsReviewed(stop) ? "Mark stop not reviewed" : "Mark stop reviewed"
@@ -1320,14 +1324,14 @@ public sealed partial class WorkbenchHost : IDisposable
     private void OpenFind(bool replace)
     {
         var group = _workbench.Editor.Group;
-        if (group.ActiveTab is null && (replace || group.ActiveDiffTab is null))
+        if (group.ActiveTab is null && (replace || group is { ActiveDiffTab: null, ActiveWalkthroughTab: null }))
         {
             if (group.Value is null)
             {
                 OpenFindPane(replace);
                 return;
             }
-            var what = group.ActiveDiffTab is null ? "a document" : "a diff";
+            var what = group.ActiveWalkthroughTab is not null ? "the walkthrough" : group.ActiveDiffTab is null ? "a document" : "a diff";
             _workbench.StatusBar.ShowMessage(replace
                 ? $"Nothing to replace in {what} — Ctrl+H needs a file tab"
                 : $"Nothing to find in {what} — Ctrl+F needs a file tab");
@@ -3260,7 +3264,8 @@ public sealed partial class WorkbenchHost : IDisposable
     {
         if (_workbench.Editor.Group.ActiveWalkthroughTab is { } walkthrough)
         {
-            if (walkthrough.Activate() is { } target) OpenWalkthroughLine(target);
+            if (walkthrough.CurrentDraft is { } walkthroughDraft) OpenWalkthroughComment(walkthroughDraft.Path, walkthroughDraft.Line, walkthroughDraft);
+            else if (walkthrough.Activate() is { } target) OpenWalkthroughLine(target);
             return;
         }
         if (_workbench.Editor.Group.ActiveDiffTab is not { } diff) return;
@@ -4277,6 +4282,11 @@ public sealed partial class WorkbenchHost : IDisposable
     private void CreateComment()
     {
         if (_activeComment is not null) return;
+        if (_focus.Region == FocusRegion.Walkthrough && OpenWalkthroughTab is { } walkthrough)
+        {
+            CommentFromWalkthrough(walkthrough);
+            return;
+        }
         var tab = _workbench.Sidebar.Review;
         if (tab.ListHasFocus && tab.SelectedThread is { } outdated)
         {
@@ -4364,6 +4374,7 @@ public sealed partial class WorkbenchHost : IDisposable
     {
         var updated = thread with { Comments = [.. thread.Comments, reply] };
         foreach (var diff in _workbench.Editor.Groups.DiffTabs) diff.ReplaceThread(thread, updated);
+        OpenWalkthroughTab?.ReplaceThread(thread, updated);
         _workbench.Sidebar.Review.ReplaceThread(thread, updated);
     }
 
@@ -4399,6 +4410,7 @@ public sealed partial class WorkbenchHost : IDisposable
         foreach (var diff in _workbench.Editor.Groups.DiffTabs)
             if (diff.Drafts.Count > 0)
                 diff.ShowDrafts([]);
+        ShowWalkthroughComments();
         _workbench.Sidebar.Review.ShowDraftReview(Drafts.Line);
     }
 

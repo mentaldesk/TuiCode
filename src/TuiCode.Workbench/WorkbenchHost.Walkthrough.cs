@@ -20,7 +20,6 @@ public sealed partial class WorkbenchHost
     {
         public BranchReview Review { get; } = review;
 
-        /// <summary>The stops marked reviewed, each with the fingerprint its code had then.</summary>
         public Dictionary<int, string> Marks { get; } = new(marks);
 
         public StopMarks Shown { get; set; } = StopMarks.None;
@@ -166,6 +165,7 @@ public sealed partial class WorkbenchHost
             _workbench.Sidebar.Review.ExitWalkthrough();
         };
         _workbench.Editor.Group.OpenWalkthrough(tab);
+        ShowWalkthroughComments();
         walk.Shown = MarksFor(walk, tab);
         _workbench.Sidebar.Review.ShowWalkthrough(walkthrough, walk.Shown, 0);
         ShowWritingProgress(walk, walkthrough);
@@ -303,10 +303,6 @@ public sealed partial class WorkbenchHost
 
     private bool StopIsReviewed(int stop) => _walk?.Shown.Reviewed.Contains(stop) == true;
 
-    /// <summary>
-    /// What the stops list shows beside each stop: reviewed while its code is as it was when marked, or <c>changed</c>
-    /// once a push has changed it; and the review threads on its lines.
-    /// </summary>
     private StopMarks MarksFor(Walk walk, WalkthroughTab tab)
     {
         var stops = tab.Walkthrough.Stops;
@@ -380,6 +376,101 @@ public sealed partial class WorkbenchHost
         if (paths.Count > 0) SetFilesViewed(review, paths, viewed: true);
     }
 
+    /// <summary><c>cc</c> in the walkthrough: a draft on the row's line starting from its flag's text, a reply on a thread, or an edit on a draft.</summary>
+    private void CommentFromWalkthrough(WalkthroughTab tab)
+    {
+        if (tab.CurrentThread is { } thread)
+        {
+            OpenReply(thread, fromReviewTab: false);
+            return;
+        }
+        if (tab.CurrentDraft is { } draft)
+        {
+            OpenWalkthroughComment(draft.Path, draft.Line, draft);
+            return;
+        }
+        if (_walk is not { } walk || _workbench.Sidebar.Review.Review is not { PullRequest: { } pullRequest } review
+            || review.MergeBase != walk.Review.MergeBase)
+        {
+            _workbench.StatusBar.ShowMessage("This branch has no pull request to comment on");
+            return;
+        }
+        var (path, line, start) = tab.Current switch
+        {
+            { Kind: PageRowKind.Flag, Flag: { } flag } => (flag.Path, (int?)flag.Line, flag.Text),
+            { Kind: PageRowKind.Code, File: { } file } row => (file.Path, row.Line.New, row.Flag?.Text),
+            _ => (null, null, null),
+        };
+        if (path is null)
+        {
+            _workbench.StatusBar.ShowMessage("Comment on a line of code, or on a flag");
+            return;
+        }
+        if (line is not { } at || !tab.Files.TryGetValue(path, out var diff) || diff.IsDeleted)
+        {
+            _workbench.StatusBar.ShowMessage("Comment on a line this branch keeps: GitHub can't take one on a removed line");
+            return;
+        }
+
+        var head = Task.Run(() => _git.ShowRepoFileAsync(review.RepoRoot, path, pullRequest.HeadSha));
+        WhenDone(head, () =>
+        {
+            if (head.Result.Error is { } error)
+            {
+                _workbench.StatusBar.ShowMessage(error, Severity.Error);
+                return;
+            }
+            if (head.Result.Value is not { } text || !DiffTab.SplitLines(text).SequenceEqual(diff.After))
+            {
+                _workbench.StatusBar.ShowMessage(
+                    $"{path} differs from #{pullRequest.Number}'s head: comments would land on the wrong lines");
+                return;
+            }
+            OpenDrafts(review);
+            OpenWalkthroughComment(path, at, null, start);
+        });
+    }
+
+    private void OpenWalkthroughComment(string path, int line, DraftComment? draft, string? start = null)
+    {
+        if (_activeComment is not null) return;
+        var view = new CommentView(path, line, draft, start);
+        view.Added += (_, body) =>
+        {
+            if (draft is null) Drafts.Add(path, line, body);
+            else Drafts.Replace(draft, body);
+            view.Finish();
+            ShowDraftsOn(path);
+        };
+        view.Deleted += (_, _) =>
+        {
+            if (draft is not null) Drafts.Remove(draft);
+            view.Finish();
+            ShowDraftsOn(path);
+        };
+        ShowComment(view, fromReviewTab: false);
+    }
+
+    /// <summary>Shows a file's drafts wherever its lines are: its review diffs, the walkthrough and the Review tab's count.</summary>
+    private void ShowDraftsOn(string path)
+    {
+        var review = _workbench.Sidebar.Review.Review;
+        var fs = _workbench.Sidebar.Explorer.Root?.FileSystem ?? new FileSystem();
+        foreach (var diff in _workbench.Editor.Groups.DiffTabs)
+            if (review is not null && diff.Review is { } spot && spot.Key == review.MergeBase && RepoPath(fs, review.RepoRoot, diff.File) == path)
+                diff.ShowDrafts(Drafts.On(path));
+        ShowWalkthroughComments();
+        _workbench.Sidebar.Review.ShowDraftReview(Drafts.Line);
+    }
+
+    private void ShowWalkthroughComments()
+    {
+        if (_walk is not { } walk || OpenWalkthroughTab is not { } tab) return;
+        var pullRequest = _workbench.Sidebar.Review.Review is { PullRequest: not null } review && review.MergeBase == walk.Review.MergeBase;
+        if (pullRequest) OpenDrafts(_workbench.Sidebar.Review.Review!);
+        tab.ShowComments(WalkthroughThreads(walk), pullRequest ? [.. Drafts.All] : []);
+    }
+
     private void OpenWalkthroughLine(WalkthroughTarget target)
     {
         if (_walk is not { Review: var review }) return;
@@ -451,6 +542,8 @@ public sealed partial class WorkbenchHost
         .. KeyRowOf(CommandIds.ToggleViewed, "Mark stop reviewed or not"),
         new("Enter", "Go to the line, or open what's under it"),
         new("↑ ↓ PgUp PgDn", "Move through the stop"),
+        .. KeyRowOf(CommandIds.FindInFile, "Find in the walkthrough"),
+        .. KeyRowOf(CommandIds.CreateComment, "Comment on the line, or reply to the thread"),
         .. KeyRowOf(CommandIds.CloseActiveEditor, "Close the walkthrough"),
     ]);
 
