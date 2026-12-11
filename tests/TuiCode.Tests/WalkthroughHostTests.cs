@@ -317,6 +317,31 @@ public class WalkthroughHostTests : StaticConfigurationTest
         Assert.Equal(2, tab!.Stop);
     }
 
+    [Fact]
+    public async Task Alt_down_and_up_in_the_stops_list_show_the_next_and_previous_stop()
+    {
+        WriteWalkthrough();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var review = workbench.Sidebar.Review;
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => commands.TryExecute(CommandIds.FocusReview),
+            () => review.StopsHaveFocus,
+            () => host.App.InjectKey(Key.CursorDown.WithAlt),
+            () => tab!.Stop == 1 && review.SelectedStop == 1,
+            () => host.App.InjectKey(Key.CursorDown.WithAlt),
+            () => tab!.Stop == 2,
+            () => host.App.InjectKey(Key.CursorUp.WithAlt),
+            () => tab!.Stop == 1);
+
+        Assert.True(review.StopsHaveFocus);
+        Assert.Equal(1, review.SelectedStop);
+    }
+
     private BranchReview Branch() => new(_fs.Path.GetFullPath("/work"), "feature", "main", "b45e", []);
 
     private void WriteWalkthrough() => _fs.AddFile(_store.PathFor(Branch()), new MockFileData(Json));

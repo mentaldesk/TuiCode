@@ -402,13 +402,18 @@ public sealed partial class WorkbenchHost
         .. KeyRowOf(CommandIds.CloseActiveEditor, "Close the walkthrough"),
     ]);
 
+    private IEnumerable<KeyRow> AllKeysRow(string commandId, string description) =>
+        _keybindings.Bindings.Where(b => b.CommandId == commandId).Select(b => b.Display).ToList() is { Count: > 0 } keys
+            ? [new KeyRow(string.Join(", ", keys), description)]
+            : [];
+
     private KeyRow[] StopsHelp() =>
     [
         new("Enter", "Show the stop"),
         new("↑ ↓", "Choose a stop"),
         .. KeyRowOf(CommandIds.ToggleViewed, "Mark stop reviewed or not"),
-        .. KeyRowOf(CommandIds.NextStop, "Next stop"),
-        .. KeyRowOf(CommandIds.PreviousStop, "Previous stop"),
+        .. AllKeysRow(CommandIds.NextStop, "Show the next stop"),
+        .. AllKeysRow(CommandIds.PreviousStop, "Show the previous stop"),
         .. KeyRowOf(CommandIds.StopWritingWalkthrough, "Stop writing the walkthrough"),
     ];
 }
