@@ -39,6 +39,17 @@ public sealed class StopsView : View
 
     public Walkthrough? Walkthrough { get; private set; }
 
+    /// <summary>While the agent writes the walkthrough, a stop it has only outlined is marked <c>◌</c>.</summary>
+    public bool Writing
+    {
+        get;
+        set
+        {
+            field = value;
+            SetNeedsDraw();
+        }
+    }
+
     /// <summary>The selected stop; 0 is the introduction.</summary>
     public int Selected => _selected;
 
@@ -136,7 +147,7 @@ public sealed class StopsView : View
             var attribute = row is null ? normal
                 : row.Stop is null ? faint with { Style = faint.Style | TextStyle.Bold }
                 : row.Stop == _selected ? selected
-                : _reviewed.Contains(row.Stop.Value) ? faint
+                : _reviewed.Contains(row.Stop.Value) || !IsWritten(row.Stop.Value) ? faint
                 : normal;
             SetAttribute(attribute);
             Move(0, y);
@@ -154,6 +165,8 @@ public sealed class StopsView : View
         return true;
     }
 
+    private bool IsWritten(int stop) => !Writing || stop == 0 || Walkthrough!.Stops[stop - 1].Written;
+
     private string Badge(Row row) =>
         row.Stop is > 0 and var stop && Walkthrough!.Stops[stop - 1].Asks is > 0 and var asks ? $"●{asks}" : string.Empty;
 
@@ -163,7 +176,7 @@ public sealed class StopsView : View
         if (row.Stop is not { } stop) return BranchReview.Truncate(row.Part, width);
         if (stop == 0) return BranchReview.Truncate("  Introduction", width);
         var digits = walkthrough.Stops.Count.ToString(CultureInfo.InvariantCulture).Length;
-        var mark = _reviewed.Contains(stop) ? "✓" : " ";
+        var mark = _reviewed.Contains(stop) ? "✓" : !IsWritten(stop) ? "◌" : " ";
         var title = walkthrough.Stops[stop - 1].Title;
         return BranchReview.Truncate($"{mark} {stop.ToString(CultureInfo.InvariantCulture).PadLeft(digits)} {title}", width);
     }

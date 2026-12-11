@@ -68,6 +68,8 @@ public static class CommandMnemonics
             [CommandIds.CloseWalkthrough] = "cw",
             [CommandIds.NextStop] = "ns",
             [CommandIds.PreviousStop] = "ps",
+            [CommandIds.RewriteWalkthrough] = "rw",
+            [CommandIds.StopWritingWalkthrough] = "sww",
             [CommandIds.CloseActiveEditor] = "cf",
             [CommandIds.CloseOtherTabs] = "cot",
             [CommandIds.CloseAllTabs] = "cat",

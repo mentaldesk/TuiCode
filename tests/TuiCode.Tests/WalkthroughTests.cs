@@ -184,6 +184,49 @@ public class WalkthroughTests
         Assert.Equal(2, store.Read(Review("feature"))!.Stops.Count);
     }
 
+    [Fact]
+    public void A_stop_is_written_unless_it_says_otherwise()
+    {
+        var walkthrough = Walkthrough.Parse(Json.Replace("\"title\": \"Uploads\",", "\"title\": \"Uploads\", \"written\": false,"))!;
+
+        Assert.True(walkthrough.Stops[0].Written);
+        Assert.False(walkthrough.Stops[1].Written);
+    }
+
+    [Fact]
+    public void While_it_s_being_written_the_page_says_how_far_it_has_got_and_which_stops_are_still_to_come()
+    {
+        var walkthrough = Walkthrough.Parse(Json.Replace("\"title\": \"Uploads\",", "\"title\": \"Uploads\", \"written\": false,"))!;
+
+        var intro = WalkthroughPage.Lay(walkthrough, 0, Files(), 80, moreOpen: false, "intro", writing: true);
+        var outlined = WalkthroughPage.Lay(walkthrough, 2, Files(), 80, moreOpen: false, "intro", writing: true);
+        var stopped = WalkthroughPage.Lay(walkthrough, 2, Files(), 80, moreOpen: false, "intro");
+        var empty = WalkthroughPage.Lay(new Walkthrough(null, [], []), 0, Files(), 80, moreOpen: false, "intro", writing: true);
+
+        Assert.Equal("Writing: 1 of 2 stops written", Text(intro.First(r => r.Kind == PageRowKind.Meta)));
+        Assert.Equal("Being written…", Text(outlined.First(r => r.Kind == PageRowKind.Prose)));
+        Assert.Equal("Not written: the writing stopped before this stop.", Text(stopped.First(r => r.Kind == PageRowKind.Prose)));
+        Assert.Equal("Writing the outline…", Text(empty.First(r => r.Kind == PageRowKind.Meta)));
+    }
+
+    [Fact]
+    public void Clearing_a_branch_s_walkthrough_forgets_its_reviewed_stops_too()
+    {
+        var fs = new MockFileSystem();
+        var store = new WalkthroughStore(fs, "/home/.tui/walkthroughs");
+        var review = Review("feature");
+        fs.AddFile(store.PathFor(review), new MockFileData(Json));
+        store.SetReviewed(review, 1, true);
+
+        store.Clear(review);
+
+        Assert.Null(store.ReadText(review));
+        Assert.Empty(store.Reviewed(review));
+        Assert.True(fs.Directory.Exists(fs.Path.GetDirectoryName(store.PathFor(review))));
+    }
+
+    private static string Text(PageRow row) => string.Concat(row.Spans.Select(s => s.Text)).Trim();
+
     private static BranchReview Review(string branch) => new("/work", branch, "main", "b45e", []);
 
     private static WalkthroughStop Stop(int number, string title, IReadOnlyList<WalkthroughRange> changes) =>

@@ -22,7 +22,10 @@ public sealed record Walkthrough(string? Head, IReadOnlyList<string> Intro, IRea
                 parsed.Add(new WalkthroughStop(parsed.Count + 1, title, Text(stop["part"]) ?? string.Empty,
                     [.. Items(stop["builds"]).Select(Number).OfType<int>()], Text(stop["why"]) ?? string.Empty,
                     Texts(stop["notes"]), [.. Items(stop["flags"]).Select(Flag).OfType<WalkthroughFlag>()],
-                    Ranges(stop["changes"]), Ranges(stop["more"])));
+                    Ranges(stop["changes"]), Ranges(stop["more"]))
+                {
+                    Written = stop["written"] is not JsonValue written || !written.TryGetValue<bool>(out var done) || done,
+                });
             }
             return new Walkthrough(Text(root["head"]), Texts(root["intro"]), parsed);
         }
@@ -80,6 +83,9 @@ public sealed record WalkthroughStop(
     IReadOnlyList<WalkthroughRange> Changes,
     IReadOnlyList<WalkthroughRange> More)
 {
+    /// <summary>False while the agent writing the walkthrough has only outlined this stop.</summary>
+    public bool Written { get; init; } = true;
+
     /// <summary>The flags the Review tab counts beside the stop: those that ask the reviewer for something.</summary>
     public int Asks => Flags.Count(f => f.Kind is FlagKind.Question or FlagKind.Fix);
 }

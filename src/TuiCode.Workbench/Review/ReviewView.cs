@@ -36,6 +36,7 @@ public sealed class ReviewView : View
     private readonly Button _walkthrough;
     private readonly Button _exitWalkthrough;
     private readonly VerbatimLabel _reviewed;
+    private readonly VerbatimLabel _writing;
     private readonly StopsView _stops;
     private readonly Line _rule;
     private readonly TreeView<ReviewNode> _files;
@@ -77,10 +78,10 @@ public sealed class ReviewView : View
 
     public Func<IDirectoryInfo?>? RootProvider { get; set; }
 
-    /// <summary>Whether the branch has a walkthrough to open; the Walkthrough button shows only then.</summary>
-    public Func<BranchReview, bool>? HasWalkthrough { get; set; }
+    /// <summary>Whether the branch has a walkthrough, or an agent to write one; the Walkthrough button shows only then.</summary>
+    public Func<BranchReview, bool>? CanWalkThrough { get; set; }
 
-    private bool _walkthroughWritten;
+    private bool _canWalkThrough;
 
     public BranchReview? Review { get; private set; }
 
@@ -117,6 +118,16 @@ public sealed class ReviewView : View
 
     /// <summary>What the foot says in walkthrough mode, e.g. <c>Reviewed 3 of 14</c>.</summary>
     public string ReviewedText => _reviewed.Text;
+
+    public string WritingText => _writing.Visible ? _writing.Text : string.Empty;
+
+    /// <summary>Says how far the agent has got writing the walkthrough, or nothing once it's stopped.</summary>
+    public void ShowWriting(string? progress)
+    {
+        _writing.Text = progress ?? string.Empty;
+        _stops.Writing = progress is not null;
+        LayoutFoot();
+    }
 
     public bool HasWalkthroughButton => _walkthrough.Visible;
 
@@ -201,6 +212,7 @@ public sealed class ReviewView : View
             WalkthroughExited?.Invoke(this, EventArgs.Empty);
         };
         _reviewed = new VerbatimLabel { X = 0, Y = Pos.AnchorEnd(3), Width = Dim.Fill(), Text = string.Empty, Visible = false };
+        _writing = new VerbatimLabel { X = 0, Y = Pos.AnchorEnd(4), Width = Dim.Fill(), Text = string.Empty, Visible = false };
         _stops = new StopsView { X = 0, Y = 1, Width = Dim.Fill(), Height = Dim.Fill(3), Visible = false };
         _stops.Chosen += (_, stop) => StopActivated?.Invoke(this, stop);
         _stops.LeftTop += (_, _) => FirstButton()?.SetFocus();
@@ -223,7 +235,7 @@ public sealed class ReviewView : View
         };
         if (icons is not null) icons.Changed += (_, _) => _files.SetNeedsDraw();
         Add(_title, _header, _totals, _checks, _threadCounts, _hint, _overview, _walkthrough, _rule, _files, _stops, _viewed, _draftReview,
-            _reviewed, _exitWalkthrough);
+            _reviewed, _writing, _exitWalkthrough);
 
         ViewportChanged += (_, _) => LayoutHeader();
         _files.Activated += (_, _) => ActivateSelected();
@@ -398,6 +410,8 @@ public sealed class ReviewView : View
     {
         _exitWalkthrough.Visible = InWalkthrough;
         _reviewed.Visible = InWalkthrough;
+        _writing.Visible = InWalkthrough && _writing.Text.Length > 0;
+        _stops.Height = Dim.Fill(_writing.Visible ? 4 : 3);
         _reviewed.Text = _stops.Walkthrough is { } walkthrough
             ? $"Reviewed {walkthrough.Stops.Count(s => _stops.IsReviewed(s.Number))} of {walkthrough.Stops.Count}"
             : string.Empty;
@@ -448,6 +462,9 @@ public sealed class ReviewView : View
         var stopsHadFocus = _stops.HasFocus || _exitWalkthrough.HasFocus;
         InWalkthrough = false;
         _stops.Visible = false;
+        _writing.Text = string.Empty;
+        _stops.Writing = false;
+        _canWalkThrough = Review is { Changes.Count: > 0 } review && CanWalkThrough?.Invoke(review) == true;
         _files.Visible = Review is { Changes.Count: > 0 };
         LayoutHeader();
         LayoutFoot();
@@ -587,7 +604,7 @@ public sealed class ReviewView : View
         selectedThread ??= SelectedThread;
         Review = result.Value;
         if (result.Value is null) _hintText = string.Empty;
-        _walkthroughWritten = result.Value is { Changes.Count: > 0 } branch && HasWalkthrough?.Invoke(branch) == true;
+        _canWalkThrough = result.Value is { Changes.Count: > 0 } branch && CanWalkThrough?.Invoke(branch) == true;
 
         _files.ClearObjects();
         if (result.Value is { Changes.Count: > 0 } review)
@@ -669,7 +686,7 @@ public sealed class ReviewView : View
             if (label.Visible) label.Y = row++;
         }
         _overview.Visible = Review is { PullRequest: not null };
-        _walkthrough.Visible = !InWalkthrough && _walkthroughWritten;
+        _walkthrough.Visible = !InWalkthrough && _canWalkThrough;
         if (_overview.Visible || _walkthrough.Visible)
         {
             _overview.Y = row;

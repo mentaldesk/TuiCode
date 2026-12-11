@@ -10,6 +10,12 @@ namespace TuiCode.Editor;
 /// <summary>Where <c>Enter</c> on a walkthrough row goes: a 1-based line of a file in the branch.</summary>
 public readonly record struct WalkthroughTarget(string Path, int Line);
 
+/// <summary>The lines of a file around the current row, 0-based and inclusive, in the side of it the walkthrough shows.</summary>
+public sealed record WalkthroughBlock(FileDiff File, int First, int Last)
+{
+    public IReadOnlyList<string> Text => File.IsDeleted ? File.Before : File.After;
+}
+
 /// <summary>
 /// A walkthrough (#719) in the editor group, one stop at a time: its notes and flags, then its code from the
 /// branch's diff, unified, with the diff's tints and syntax colours. The introduction is stop 0.
@@ -82,9 +88,53 @@ public sealed class WalkthroughTab : FrameView
         return MoveTo(_top + point.Y);
     }
 
-    public Walkthrough Walkthrough { get; }
+    public Walkthrough Walkthrough { get; private set; }
 
-    public IReadOnlyDictionary<string, FileDiff> Files { get; }
+    public IReadOnlyDictionary<string, FileDiff> Files { get; private set; }
+
+    /// <summary>While the agent is writing the walkthrough: the tab says so, and which stops it has only outlined.</summary>
+    public bool Writing
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            Relayout(force: true);
+        }
+    }
+
+    /// <summary>Takes up a newer copy of the walkthrough, staying on the stop and row it was on.</summary>
+    public void Update(Walkthrough walkthrough, IReadOnlyDictionary<string, FileDiff> files)
+    {
+        Walkthrough = walkthrough;
+        Files = files;
+        if (Stop > walkthrough.Stops.Count)
+        {
+            ShowStop(walkthrough.Stops.Count, atTitle: true);
+            return;
+        }
+        Relayout(force: true);
+        SetNeedsDraw();
+    }
+
+    /// <summary>The run of code the current row is in, or the first under a file's heading; null elsewhere.</summary>
+    public WalkthroughBlock? Block
+    {
+        get
+        {
+            var at = _current;
+            if (Current is { Kind: PageRowKind.File }) at++;
+            if (at >= _rows.Count || _rows[at] is not { Kind: PageRowKind.Code, File: { } file }) return null;
+            var (first, last) = (at, at);
+            while (first > 0 && _rows[first - 1].Kind == PageRowKind.Code && _rows[first - 1].File == file) first--;
+            while (last < _rows.Count - 1 && _rows[last + 1].Kind == PageRowKind.Code && _rows[last + 1].File == file) last++;
+            var places = Enumerable.Range(first, last - first + 1).Select(i => _rows[i].Line.Place).ToList();
+            var count = (file.IsDeleted ? file.Before : file.After).Count;
+            var top = Math.Clamp(places.Min() - 1, 0, Math.Max(0, count - 1));
+            return new WalkthroughBlock(file, top, Math.Clamp(places.Max() - 1, top, Math.Max(0, count - 1)));
+        }
+    }
 
     /// <summary>The stop showing; 0 is the introduction.</summary>
     public int Stop { get; private set; }
@@ -242,7 +292,7 @@ public sealed class WalkthroughTab : FrameView
         var width = Viewport.Width;
         if (!force && width == _laidWidth) return;
         _laidWidth = width;
-        _rows = WalkthroughPage.Lay(Walkthrough, Stop, Files, width, _moreOpen.Contains(Stop), _introTitle);
+        _rows = WalkthroughPage.Lay(Walkthrough, Stop, Files, width, _moreOpen.Contains(Stop), _introTitle, Writing);
         _changes = WalkthroughPage.ChangeStarts(_rows);
         _current = Math.Clamp(_current, 0, Math.Max(0, _rows.Count - 1));
         ScrollTo(_top);

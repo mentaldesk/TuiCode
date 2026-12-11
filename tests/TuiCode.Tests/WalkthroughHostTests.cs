@@ -2,6 +2,7 @@ using TuiCode.Abstractions;
 using TuiCode.Editor;
 using TuiCode.Explorer;
 using TuiCode.Workbench;
+using TuiCode.Workbench.Assistant;
 using TuiCode.Workbench.Parts;
 using TuiCode.Workbench.Review;
 using TuiCode.Workbench.Services;
@@ -33,6 +34,7 @@ public class WalkthroughHostTests : StaticConfigurationTest
     private readonly MockFileSystem _fs = new();
     private readonly FakeGitCli _git = new();
     private readonly FakeGitHubCli _gitHub = new();
+    private readonly FakeAgent _agent = new();
     private readonly WalkthroughStore _store;
 
     public WalkthroughHostTests()
@@ -78,10 +80,10 @@ public class WalkthroughHostTests : StaticConfigurationTest
     }
 
     [Fact]
-    public async Task Without_a_walkthrough_there_is_no_button_and_gw_says_where_it_looked()
+    public async Task Without_a_walkthrough_or_an_agent_there_is_no_button_and_gw_says_what_writing_one_needs()
     {
         using var workbench = BuildWorkbench();
-        using var host = BuildHost(workbench, out var commands);
+        using var host = BuildHost(workbench, out var commands, installed: false);
         string? said = null;
 
         await HostSteps.Run(host,
@@ -91,8 +93,96 @@ public class WalkthroughHostTests : StaticConfigurationTest
             () => commands.TryExecute(CommandIds.GoToWalkthrough),
             () => workbench.StatusBar.Message is { } message && (said = message).StartsWith("No walkthrough", StringComparison.Ordinal));
 
-        Assert.Contains(_fs.Path.GetFullPath("/home/.tui/walkthroughs"), said);
+        Assert.Contains("Settings › AI Assistance", said);
         Assert.Null(workbench.Editor.Groups.Walkthrough);
+    }
+
+    [Fact]
+    public async Task Gw_without_a_walkthrough_has_the_agent_write_one_and_the_tab_fills_in_as_it_saves()
+    {
+        var path = _store.PathFor(Branch());
+        var outlined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _agent.OnPrompt = async (agent, _) =>
+        {
+            agent.Say("Writing it.");
+            _fs.AddFile(path, new MockFileData(Json.Replace("\"part\"", "\"written\": false, \"part\"")));
+            await outlined.Task;
+            _fs.AddFile(path, new MockFileData(Json));
+        };
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var review = workbench.Sidebar.Review;
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { Walkthrough.Stops.Count: 2 },
+            () =>
+            {
+                Assert.True(tab!.Writing);
+                Assert.Equal("Writing: 0 of 2 stops  •  Esc stop", review.WritingText);
+                Assert.Equal(["  Introduction", "Code", "◌ 1 The top", "◌ 2 The bottom"], review.Stops.Lines);
+                outlined.SetResult();
+            },
+            () => workbench.StatusBar.Message == "Walkthrough written: 2 stops");
+
+        Assert.False(tab!.Writing);
+        Assert.Equal("", review.WritingText);
+        Assert.Equal(["  Introduction", "Code", "  1 The top", "  2 The bottom"], review.Stops.Lines);
+        Assert.True(workbench.IsAssistantShowing);
+        var prompt = _agent.Received("session/prompt").Single()!["prompt"]!.AsArray();
+        Assert.Equal(WalkthroughInstructions.Question, prompt[0]!["text"]!.GetValue<string>());
+        Assert.Contains(path, prompt[1]!["resource"]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Esc_in_the_Review_tab_stops_the_writing_and_keeps_what_was_written()
+    {
+        var path = _store.PathFor(Branch());
+        _agent.OnPrompt = async (agent, _) =>
+        {
+            _fs.AddFile(path, new MockFileData(Json.Replace("\"title\": \"The bottom\",", "\"title\": \"The bottom\", \"written\": false,")));
+            await agent.Cancelled.Task;
+        };
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var review = workbench.Sidebar.Review;
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { Walkthrough.Stops.Count: 2 },
+            () => commands.TryExecute(CommandIds.FocusReview),
+            () => review.StopsHaveFocus,
+            () => host.App.InjectKey(Key.Esc),
+            () => workbench.StatusBar.Message is { } message && message.StartsWith("Stopped", StringComparison.Ordinal));
+
+        Assert.Equal("Stopped writing the walkthrough: 1 of 2 stops written", workbench.StatusBar.Message);
+        Assert.Same(tab, workbench.Editor.Groups.Walkthrough);
+        Assert.True(review.StopsHaveFocus);
+    }
+
+    [Fact]
+    public async Task While_the_walkthrough_has_the_keys_AI_assistance_is_about_the_code_on_the_current_row()
+    {
+        WriteWalkthrough();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => commands.TryExecute(CommandIds.AiAssistance),
+            () => workbench.IsAssistantShowing,
+            () => Assert.Equal("About the walkthrough's introduction", workbench.Assistant.ContextText),
+            () => commands.TryExecute(CommandIds.FocusEditorBody),
+            () => tab!.IsFocused,
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => commands.TryExecute(CommandIds.NextChange),
+            () => workbench.Assistant.ContextText.Contains("lines", StringComparison.Ordinal));
+
+        Assert.Equal("About stop 1, lines 1–4 of a.txt", workbench.Assistant.ContextText);
     }
 
     [Fact]
@@ -224,8 +314,9 @@ public class WalkthroughHostTests : StaticConfigurationTest
         Assert.Equal(2, tab!.Stop);
     }
 
-    private void WriteWalkthrough() =>
-        _fs.AddFile(_store.PathFor(new BranchReview(_fs.Path.GetFullPath("/work"), "feature", "main", "b45e", [])), new MockFileData(Json));
+    private BranchReview Branch() => new(_fs.Path.GetFullPath("/work"), "feature", "main", "b45e", []);
+
+    private void WriteWalkthrough() => _fs.AddFile(_store.PathFor(Branch()), new MockFileData(Json));
 
     private Workbench.Workbench BuildWorkbench()
     {
@@ -235,11 +326,17 @@ public class WalkthroughHostTests : StaticConfigurationTest
         return workbench;
     }
 
-    private WorkbenchHost BuildHost(Workbench.Workbench workbench, out CommandService commands)
+    private WorkbenchHost BuildHost(Workbench.Workbench workbench, out CommandService commands, bool installed = true)
     {
         commands = new CommandService();
         var host = new WorkbenchHost(workbench, commands, new KeybindingService(commands), new InputScopeStack(),
-            new InMemorySettingsService(), driverName: DriverRegistry.Names.ANSI, git: _git) { Walkthroughs = _store };
+            new InMemorySettingsService(), driverName: DriverRegistry.Names.ANSI, git: _git, fileSystem: _fs, agents: _agent,
+            assistantSessions: new AssistantSessions(_fs, _fs.Path.GetFullPath("/home/.tui/TuiCode.assistant.json")))
+        {
+            Walkthroughs = _store,
+            CommandInstalled = _ => installed,
+        };
+        HostSteps.PinScreenSize(host, 140, 30);
         return host;
     }
 }

@@ -4,6 +4,7 @@ using TuiCode.Workbench.Help;
 using KeyColumn = MentalDesk.Tui.Keys.KeyColumn;
 using KeyRow = MentalDesk.Tui.Keys.KeyRow;
 using TuiCode.Editor;
+using TuiCode.Workbench.Assistant;
 using TuiCode.Workbench.Focus;
 using TuiCode.Workbench.Git;
 using TuiCode.Workbench.Navigation;
@@ -12,9 +13,27 @@ using TuiCode.Workbench.Review;
 namespace TuiCode.Workbench;
 
 // A walkthrough of the branch's changes (#719): a tab in the editor group, with the Review tab listing its stops.
+// Where the branch has none, AI assistance's agent writes one, and the tab fills in as it saves each stop.
 public sealed partial class WorkbenchHost
 {
-    private (BranchReview Review, HashSet<int> Reviewed)? _walk;
+    private sealed class Walk(BranchReview review, HashSet<int> reviewed)
+    {
+        public BranchReview Review { get; } = review;
+
+        public HashSet<int> Reviewed { get; } = reviewed;
+
+        public bool Writing { get; set; }
+
+        /// <summary>The walkthrough's file as last read, so a save that changed nothing reads nothing.</summary>
+        public string? Text { get; set; }
+
+        /// <summary>Counts loads of the files' base versions, so only the latest is shown.</summary>
+        public int Loads { get; set; }
+
+        public long CheckedAt { get; set; }
+    }
+
+    private Walk? _walk;
 
     internal WalkthroughStore Walkthroughs
     {
@@ -27,14 +46,18 @@ public sealed partial class WorkbenchHost
     private void RegisterWalkthroughCommands()
     {
         bool Open() => OpenWalkthroughTab is not null;
-        _commands.Register(CommandIds.GoToWalkthrough, "Go to walkthrough", GoToWalkthrough, CommandScope.Global,
-            () => GitRepository.Contains(_workbench.Sidebar.Explorer.Root));
+        bool InRepo() => GitRepository.Contains(_workbench.Sidebar.Explorer.Root);
+        _commands.Register(CommandIds.GoToWalkthrough, "Go to walkthrough", GoToWalkthrough, CommandScope.Global, InRepo);
         _commands.Register(CommandIds.CloseWalkthrough, "Close walkthrough", CloseWalkthrough, CommandScope.Global, Open);
         _commands.Register(CommandIds.NextStop, "Next stop", () => StepStop(1), CommandScope.Global, Open);
         _commands.Register(CommandIds.PreviousStop, "Previous stop", () => StepStop(-1), CommandScope.Global, Open);
+        _commands.Register(CommandIds.RewriteWalkthrough, "Rewrite walkthrough", RewriteWalkthrough, CommandScope.Global,
+            () => InRepo() && _walk is not { Writing: true });
+        _commands.Register(CommandIds.StopWritingWalkthrough, "Stop writing walkthrough", () => _assistant?.Stop(), CommandScope.Review,
+            () => _walk is { Writing: true });
 
         var review = _workbench.Sidebar.Review;
-        review.HasWalkthrough = branch => Walkthroughs.Exists(branch);
+        review.CanWalkThrough = branch => Walkthroughs.Exists(branch) || WritingAgent() is not null;
         review.WalkthroughActivated += (_, _) => GoToWalkthrough();
         review.WalkthroughExited += (_, _) =>
         {
@@ -49,7 +72,7 @@ public sealed partial class WorkbenchHost
         };
     }
 
-    /// <summary><c>gw</c>: back to the walkthrough's tab, or opens the branch's walkthrough.</summary>
+    /// <summary><c>gw</c>: back to the walkthrough's tab, or opens the branch's walkthrough, writing it first if there's none.</summary>
     private void GoToWalkthrough()
     {
         if (OpenWalkthroughTab is { } open)
@@ -57,61 +80,117 @@ public sealed partial class WorkbenchHost
             ShowWalkthroughTab(open);
             return;
         }
+        WithReview(review =>
+        {
+            if (Walkthroughs.Read(review) is { } walkthrough) OpenWalkthrough(review, walkthrough);
+            else WriteWalkthrough(review);
+        });
+    }
+
+    private void RewriteWalkthrough()
+    {
+        CloseWalkthrough();
+        WithReview(WriteWalkthrough);
+    }
+
+    private void WithReview(Action<BranchReview> then)
+    {
         var reviewView = _workbench.Sidebar.Review;
         if (reviewView.Review is { Changes.Count: > 0 } loaded)
         {
-            OpenWalkthrough(loaded);
+            then(loaded);
             return;
         }
         WhenDone(reviewView.Refresh(), () =>
         {
-            if (reviewView.Review is { Changes.Count: > 0 } reloaded) OpenWalkthrough(reloaded);
+            if (reviewView.Review is { Changes.Count: > 0 } reloaded) then(reloaded);
             else _workbench.StatusBar.ShowMessage(reviewView.Review is null ? "Not a git repository" : "No changes to walk through");
         });
     }
 
-    private void OpenWalkthrough(BranchReview review)
+    private void OpenWalkthrough(BranchReview review, Walkthrough walkthrough)
     {
-        if (Walkthroughs.Read(review) is not { } walkthrough)
+        var walk = new Walk(review, [.. Walkthroughs.Reviewed(review)]);
+        LoadFiles(walk, walkthrough, new Dictionary<string, FileDiff>(StringComparer.Ordinal), files => ShowNewWalkthrough(walk, walkthrough, files));
+    }
+
+    private AgentSpec? WritingAgent() =>
+        _assistant is not null && AgentPresets.Resolve(_settings.Assistant) is { } agent && CommandInstalled(agent.Program) ? agent : null;
+
+    private void WriteWalkthrough(BranchReview review)
+    {
+        var agent = WritingAgent();
+        if (agent is null)
         {
-            _workbench.StatusBar.ShowMessage($"No walkthrough for this branch yet ({Walkthroughs.PathFor(review)})");
+            var configured = AgentPresets.Resolve(_settings.Assistant);
+            var missing = configured is null ? "no AI agent is set up" : $"{configured.Program} isn't on PATH";
+            _workbench.StatusBar.ShowMessage($"No walkthrough for this branch yet, and {missing} to write one. " +
+                $"Choose one in Settings › AI Assistance ({CommandMnemonics.For(CommandIds.OpenSettings)})");
             return;
         }
+        if (_assistant.IsAnswering)
+        {
+            _workbench.StatusBar.ShowMessage("AI assistance is still answering: stop it or wait, then ask for the walkthrough again");
+            return;
+        }
+        _assistant.Configure(agent);
+        _workbench.ShowAssistant(true);
+        StartAssistant();
 
+        Walkthroughs.Clear(review);
+        var walk = new Walk(review, []) { Writing = true };
+        ShowNewWalkthrough(walk, new Walkthrough(null, [], []), new Dictionary<string, FileDiff>(StringComparer.Ordinal));
+        var answered = _assistant.Ask(WalkthroughInstructions.Question, null, WalkthroughInstructions.For(review, Walkthroughs.PathFor(review)));
+        WhenDone(answered, () => WritingEnded(walk, agent.Name, answered.Result));
+    }
+
+    private void ShowNewWalkthrough(Walk walk, Walkthrough walkthrough, IReadOnlyDictionary<string, FileDiff> files)
+    {
+        if (OpenWalkthroughTab is { } opened)
+        {
+            ShowWalkthroughTab(opened);
+            return;
+        }
+        var review = walk.Review;
+        var intro = review.PullRequest is null ? review.Branch : review.TitleLine;
+        var tab = new WalkthroughTab(walkthrough, files, "Walkthrough", intro, _workbench.Editor.Groups.Syntax) { Writing = walk.Writing };
+        _walk = walk;
+        tab.StopChanged += (_, stop) => _workbench.Sidebar.Review.SelectStop(stop);
+        tab.Closed += (_, _) =>
+        {
+            if (_walk is { Writing: true }) _assistant?.Stop();
+            _walk = null;
+            _workbench.Sidebar.Review.ExitWalkthrough();
+        };
+        _workbench.Editor.Group.OpenWalkthrough(tab);
+        _workbench.Sidebar.Review.ShowWalkthrough(walkthrough, walk.Reviewed, 0);
+        ShowWritingProgress(walk, walkthrough);
+        MoveFocus(FocusRegion.Walkthrough);
+    }
+
+    /// <summary>Reads each file's base version the walkthrough names and <paramref name="known"/> hasn't, then hands them all on.</summary>
+    private void LoadFiles(Walk walk, Walkthrough walkthrough, IReadOnlyDictionary<string, FileDiff> known, Action<IReadOnlyDictionary<string, FileDiff>> then)
+    {
+        var review = walk.Review;
         var changes = review.Changes.ToDictionary(c => c.Path, StringComparer.Ordinal);
-        var listed = walkthrough.Paths.Where(changes.ContainsKey).Select(path => changes[path]).ToList();
-        var bases = listed.ToDictionary(c => c.Path, c => c.Kind == GitChangeKind.Added
+        var missing = walkthrough.Paths.Where(p => changes.ContainsKey(p) && !known.ContainsKey(p)).Select(p => changes[p]).ToList();
+        var load = ++walk.Loads;
+        var bases = missing.ToDictionary(c => c.Path, c => c.Kind == GitChangeKind.Added
             ? Task.FromResult(GitResult<string?>.Success(null))
             : Task.Run(() => _git.ShowRepoFileAsync(review.RepoRoot, c.OldPath ?? c.Path, review.MergeBase)));
         WhenDone(Task.WhenAll(bases.Values), () =>
         {
+            if (load != walk.Loads) return;
             if (bases.Values.Select(t => t.Result.Error).FirstOrDefault(e => e is not null) is { } error)
             {
                 _workbench.StatusBar.ShowMessage(error, Severity.Error);
                 return;
             }
-            if (OpenWalkthroughTab is { } opened)
-            {
-                ShowWalkthroughTab(opened);
-                return;
-            }
-            var files = listed.ToDictionary(c => c.Path,
-                c => new FileDiff(c.Path, bases[c.Path].Result.Value is { } text ? DiffTab.SplitLines(text) : [],
-                    WorkingLines(review, c), deleted: c.Kind == GitChangeKind.Deleted),
-                StringComparer.Ordinal);
-            var intro = review.PullRequest is null ? review.Branch : review.TitleLine;
-            var tab = new WalkthroughTab(walkthrough, files, "Walkthrough", intro, _workbench.Editor.Groups.Syntax);
-            var reviewed = new HashSet<int>(Walkthroughs.Reviewed(review));
-            _walk = (review, reviewed);
-            tab.StopChanged += (_, stop) => _workbench.Sidebar.Review.SelectStop(stop);
-            tab.Closed += (_, _) =>
-            {
-                _walk = null;
-                _workbench.Sidebar.Review.ExitWalkthrough();
-            };
-            _workbench.Editor.Group.OpenWalkthrough(tab);
-            _workbench.Sidebar.Review.ShowWalkthrough(walkthrough, reviewed, 0);
-            MoveFocus(FocusRegion.Walkthrough);
+            var files = new Dictionary<string, FileDiff>(known, StringComparer.Ordinal);
+            foreach (var change in missing)
+                files[change.Path] = new FileDiff(change.Path, bases[change.Path].Result.Value is { } text ? DiffTab.SplitLines(text) : [],
+                    WorkingLines(review, change), deleted: change.Kind == GitChangeKind.Deleted);
+            then(files);
         });
     }
 
@@ -122,6 +201,64 @@ public sealed partial class WorkbenchHost
         var file = fs.FileInfo.New(fs.Path.Combine(review.RepoRoot, change.Path));
         if (_workbench.Editor.Groups.Tabs.FirstOrDefault(t => t.File.FullName == file.FullName) is { } tab) return tab.Lines;
         return file.Exists ? DiffTab.ReadLines(file) : [];
+    }
+
+    // The agent saves the walkthrough from its own process as it goes, so while it writes, the file is read a few times a second.
+    private void FollowWalkthroughWriting()
+    {
+        if (_walk is not { Writing: true } walk || Environment.TickCount64 - walk.CheckedAt < 250) return;
+        walk.CheckedAt = Environment.TickCount64;
+        TakeUpWalkthrough(walk);
+    }
+
+    private void TakeUpWalkthrough(Walk walk)
+    {
+        var text = Walkthroughs.ReadText(walk.Review);
+        if (text is null || text == walk.Text || OpenWalkthroughTab is not { } tab) return;
+        walk.Text = text;
+        if (Walkthrough.Parse(text) is not { } walkthrough) return;
+        LoadFiles(walk, walkthrough, tab.Files, files =>
+        {
+            if (_walk != walk) return;
+            tab.Update(walkthrough, files);
+            _workbench.Sidebar.Review.ShowWalkthrough(walkthrough, walk.Reviewed, tab.Stop);
+            ShowWritingProgress(walk, walkthrough);
+        });
+    }
+
+    private void ShowWritingProgress(Walk walk, Walkthrough walkthrough)
+    {
+        if (!walk.Writing)
+        {
+            _workbench.Sidebar.Review.ShowWriting(null);
+            return;
+        }
+        var stop = KeyOf(CommandIds.StopWritingWalkthrough) is { } key ? $"  •  {key} stop" : string.Empty;
+        var progress = walkthrough.Stops.Count == 0
+            ? "Writing the outline…"
+            : $"Writing: {walkthrough.Stops.Count(s => s.Written)} of {walkthrough.Stops.Count} stops";
+        _workbench.Sidebar.Review.ShowWriting(progress + stop);
+    }
+
+    private void WritingEnded(Walk walk, string agent, string? reason)
+    {
+        if (_walk != walk || OpenWalkthroughTab is not { } tab) return;
+        walk.Writing = false;
+        tab.Writing = false;
+        _workbench.Sidebar.Review.ShowWriting(null);
+        TakeUpWalkthrough(walk);
+        var written = Walkthroughs.Read(walk.Review);
+        if (written is not { Stops.Count: > 0 })
+        {
+            CloseWalkthrough();
+            if (reason == "cancelled") _workbench.StatusBar.ShowMessage("Stopped writing the walkthrough");
+            else _workbench.StatusBar.ShowMessage($"{agent} didn't write a walkthrough: AI assistance says what happened", Severity.Error);
+            return;
+        }
+        var done = written.Stops.Count(s => s.Written);
+        _workbench.StatusBar.ShowMessage(reason == "cancelled"
+            ? $"Stopped writing the walkthrough: {done} of {written.Stops.Count} stops written"
+            : $"Walkthrough written: {written.Stops.Count} stops");
     }
 
     private void ShowWalkthroughTab(WalkthroughTab tab)
@@ -168,10 +305,10 @@ public sealed partial class WorkbenchHost
     private void ToggleReviewed(int stop)
     {
         if (_walk is not { } walk) return;
-        var (review, reviewed) = walk;
+        var reviewed = walk.Reviewed;
         var mark = !reviewed.Remove(stop);
         if (mark) reviewed.Add(stop);
-        Walkthroughs.SetReviewed(review, stop, mark);
+        Walkthroughs.SetReviewed(walk.Review, stop, mark);
         _workbench.Sidebar.Review.SetReviewed(reviewed);
         if (!mark || _focus.Region != FocusRegion.Walkthrough || OpenWalkthroughTab is not { } tab) return;
         var count = tab.Walkthrough.Stops.Count;
@@ -208,6 +345,44 @@ public sealed partial class WorkbenchHost
         _history.Visit(new CursorLocation(tab.File.FullName, tab.CursorRow, 0), explicitJump: true);
     }
 
+    /// <summary>Points AI assistance's About line at the walkthrough: the code the current row is in, or else the stop's words.</summary>
+    private void FollowWalkthrough(WalkthroughTab tab, bool reread)
+    {
+        var at = (tab, tab.Walkthrough, tab.Stop, tab.CurrentRow);
+        if (!reread && at == _followedWalk) return;
+        _followedWalk = at;
+        _followed = default;
+        _askContext = WalkthroughContext(tab);
+        _workbench.Assistant.ShowContext(_askContext?.Label);
+    }
+
+    private (WalkthroughTab?, Walkthrough?, int, int) _followedWalk;
+
+    private AskContext? WalkthroughContext(WalkthroughTab tab)
+    {
+        if (_walk is not { Review: var review }) return null;
+        var fs = _workbench.Sidebar.Explorer.Root?.FileSystem ?? new FileSystem();
+        if (tab.Block is { } block)
+        {
+            var code = AskContext.Of(fs.Path.Combine(review.RepoRoot, block.File.Path), AssistantRoot(), block.Text, (block.First, block.Last), 0);
+            return tab.Stop == 0 ? code : code with { Label = $"stop {tab.Stop}, {code.Label}" };
+        }
+        if (tab.Stop == 0) return Words(tab.Walkthrough.Intro, "the walkthrough's introduction");
+        var stop = tab.Walkthrough.Stops[tab.Stop - 1];
+        return Words([stop.Title, stop.Why, .. stop.Notes, .. stop.Flags.Select(f => $"{f.Label} at {f.Path}:{f.Line}: {f.Text}")],
+            $"stop {stop.Number} of the walkthrough");
+
+        AskContext Words(IEnumerable<string> lines, string label)
+        {
+            var text = lines.Where(l => l.Length > 0).ToList();
+            return new AskContext(Walkthroughs.PathFor(review), label, 0, Math.Max(0, text.Count - 1), text)
+            {
+                Label = label,
+                Uri = $"tuicode:walkthrough#stop-{tab.Stop}",
+            };
+        }
+    }
+
     private KeyColumn WalkthroughHelp() => HelpSheet.Place("Walkthrough",
     [
         .. KeyRowOf(CommandIds.NextChange, "Next change, then the next stop"),
@@ -227,5 +402,6 @@ public sealed partial class WorkbenchHost
         .. KeyRowOf(CommandIds.ToggleViewed, "Mark stop reviewed or not"),
         .. KeyRowOf(CommandIds.NextStop, "Next stop"),
         .. KeyRowOf(CommandIds.PreviousStop, "Previous stop"),
+        .. KeyRowOf(CommandIds.StopWritingWalkthrough, "Stop writing the walkthrough"),
     ];
 }

@@ -21,16 +21,33 @@ public sealed class WalkthroughStore(IFileSystem fs, string folder)
     public bool Exists(BranchReview review) => fs.File.Exists(PathFor(review));
 
     /// <summary>The branch's walkthrough; null when there's none or it can't be read.</summary>
-    public Walkthrough? Read(BranchReview review)
+    public Walkthrough? Read(BranchReview review) => ReadText(review) is { } text ? Walkthrough.Parse(text) : null;
+
+    /// <summary>The walkthrough's file as it is now, which an agent may be halfway through writing; null when there's none.</summary>
+    public string? ReadText(BranchReview review)
     {
         try
         {
             var path = PathFor(review);
-            return fs.File.Exists(path) ? Walkthrough.Parse(fs.File.ReadAllText(path)) : null;
+            return fs.File.Exists(path) ? fs.File.ReadAllText(path) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    /// <summary>Clears the way for a new walkthrough: the old one and its reviewed marks go, and the folder is there to write into.</summary>
+    public void Clear(BranchReview review)
+    {
+        try
+        {
+            foreach (var path in new[] { PathFor(review), ReviewedPath(review) })
+                if (fs.File.Exists(path)) fs.File.Delete(path);
+            fs.Directory.CreateDirectory(folder);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
         }
     }
 

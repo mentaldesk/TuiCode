@@ -1135,6 +1135,7 @@ public sealed partial class WorkbenchHost : IDisposable
         keybindings.Bind("Ctrl+G H", CommandIds.ToggleFileHistory);
         keybindings.Bind("Ctrl+G W", CommandIds.GoToWalkthrough);
         keybindings.Bind("Alt+PageDown", CommandIds.NextStop);
+        keybindings.Bind("Esc", CommandIds.StopWritingWalkthrough);
         keybindings.Bind("Alt+PageUp", CommandIds.PreviousStop);
         keybindings.Bind("Ctrl+G F", CommandIds.RevealInExplorer);
         keybindings.Bind("Ctrl+G A", CommandIds.AiAssistance);
@@ -2256,6 +2257,7 @@ public sealed partial class WorkbenchHost : IDisposable
         _activeSymbolPicker?.Advance();
         if (_activeQuickInfo is not null && ReferenceEquals(_scopes.Top, _quickInfoScope) && !QuickInfoStillFits()) CloseQuickInfo();
         KeepCompletions();
+        FollowWalkthroughWriting();
         if (_workbench.IsAssistantShowing)
         {
             ShowingAssistant();
@@ -2989,6 +2991,12 @@ public sealed partial class WorkbenchHost : IDisposable
     /// <summary>Points the About line at the active editor's selection, or the lines around its cursor (#642).</summary>
     private void FollowEditor(bool reread = false)
     {
+        if (_workbench.Editor.Group.ActiveWalkthroughTab is { } walkthrough)
+        {
+            FollowWalkthrough(walkthrough, reread);
+            return;
+        }
+        _followedWalk = default;
         var tab = _workbench.Editor.Group.ActiveTab;
         var at = (tab, tab?.SelectedRows, tab?.CursorRow);
         if (!reread && at == _followed) return;
