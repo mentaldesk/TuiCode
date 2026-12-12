@@ -84,6 +84,8 @@ public sealed class EditorGroups
 
     public IReadOnlyList<DiffTab> DiffTabs => [.. _all.SelectMany(g => g.DiffTabs)];
 
+    public WalkthroughTab? Walkthrough => _all.Select(g => g.WalkthroughTab).FirstOrDefault(t => t is not null);
+
     public SyntaxHighlighter? Syntax => First.Syntax;
 
     public EditorGroup? Holding(string path) => _all.FirstOrDefault(g => g.Tabs.Any(t => t.File.FullName == path));

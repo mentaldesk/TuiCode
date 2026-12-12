@@ -374,8 +374,10 @@ public sealed partial class WorkbenchHost : IDisposable
         _focus.Register(FocusRegion.FindBar, () => Take(_find.Bar, _find.FocusInput), OnFindBar);
         _focus.Register(FocusRegion.Diff, () => Take(editor.Group.ActiveDiffTab),
             focused => editor.GroupOf(focused as View)?.ActiveDiffTab is { } diff && Owns(diff, focused) && !OnFindBar(focused));
+        _focus.Register(FocusRegion.Walkthrough, () => Take(editor.Group.ActiveWalkthroughTab),
+            focused => editor.GroupOf(focused as View)?.ActiveWalkthroughTab is { } walkthrough && Owns(walkthrough, focused));
         _focus.Register(FocusRegion.Editor, () => Take(editor.Group.Value, editor.Group.FocusActive),
-            focused => editor.GroupOf(focused as View) is { ActiveDiffTab: null } group
+            focused => editor.GroupOf(focused as View) is { ActiveDiffTab: null, ActiveWalkthroughTab: null } group
                 && !OnTabStrip(group, focused) && !OnFindBar(focused));
         // Reached by ft and by TG's own navigation (#237); owning the editor pane is what keeps cycling tabs in it.
         _focus.Register(FocusRegion.Tabs, () => true, focused => Owns(editor, focused) && !OnFindBar(focused));
@@ -658,6 +660,7 @@ public sealed partial class WorkbenchHost : IDisposable
         var review = _workbench.Sidebar.Review;
         bool EditorOpen() => Group.ActiveTab is not null || Group.ActiveDiffTab is not null;
         bool NotPastChange() => Group.ActiveDiffTab is not { RightLabel: not null };
+        bool Revertible() => NotPastChange() && Group.ActiveWalkthroughTab is null;
         bool FileOpen() => Group.ActiveTab is not null;
         bool InConflict() => Group.ActiveTab?.ConflictAtCursor is not null;
         bool HasConflicts() => Group.ActiveTab is { Conflicts.Count: > 0 };
@@ -722,10 +725,13 @@ public sealed partial class WorkbenchHost : IDisposable
         _commands.Register(CommandIds.OpenWorktree, "Open worktree", () => AskBeforeSwitchingFolder(OpenWorktree));
         _commands.Register(CommandIds.PullRequestOverview, "PR overview", ShowPullRequestOverview, CommandScope.Global, Reviewing);
         _commands.Register(CommandIds.SubmitReview, "Submit review", SubmitReview, CommandScope.Global, Reviewing);
-        _commands.Register(CommandIds.CreateComment, "Create comment", CreateComment, CommandScope.Diff, Reviewing);
+        _commands.Register(CommandIds.CreateComment, "Create comment", CreateComment, CommandScope.Diff,
+            () => Reviewing() && _focus.Region != FocusRegion.Walkthrough);
         // Global so that it reaches both the Review tab and a review diff (#398); disabled everywhere else, so Space still types.
         _commands.Register(CommandIds.ToggleViewed, "Mark viewed or not", ToggleViewed, CommandScope.Global, CanToggleViewed,
-            () => ViewedTargetIsViewed() ? "Mark not viewed" : "Mark viewed");
+            () => StopToMark() is { } stop ? StopIsReviewed(stop) ? "Mark stop not reviewed" : "Mark stop reviewed"
+                : ViewedTargetIsViewed() ? "Mark not viewed" : "Mark viewed");
+        RegisterWalkthroughCommands();
         _commands.Register(CommandIds.New, "New file", OpenNewFile);
         _commands.Register(CommandIds.NewFolder, "New folder", OpenNewFolder);
         _commands.Register(CommandIds.DeleteFile, "Delete file or folder", ConfirmTrash, CommandScope.Explorer);
@@ -804,8 +810,8 @@ public sealed partial class WorkbenchHost : IDisposable
         _commands.Register(CommandIds.NextChange, "Next change", () => MoveToChange(1), CommandScope.Diff);
         _commands.Register(CommandIds.PreviousChange, "Previous change", () => MoveToChange(-1), CommandScope.Diff);
         _commands.Register(CommandIds.GoToChangeLine, "Go to line in file", GoToChangeLine, CommandScope.Diff, NotPastChange);
-        _commands.Register(CommandIds.RevertChange, "Revert change", RevertChange, CommandScope.Diff, NotPastChange);
-        _commands.Register(CommandIds.RevertAllChanges, "Revert all changes in file", RevertAllChanges, CommandScope.Diff, NotPastChange);
+        _commands.Register(CommandIds.RevertChange, "Revert change", RevertChange, CommandScope.Diff, Revertible);
+        _commands.Register(CommandIds.RevertAllChanges, "Revert all changes in file", RevertAllChanges, CommandScope.Diff, Revertible);
         _commands.Register(CommandIds.ScrollDiffLeft, "Scroll diff left", () => ScrollDiff(-1), CommandScope.Diff);
         _commands.Register(CommandIds.ScrollDiffRight, "Scroll diff right", () => ScrollDiff(1), CommandScope.Diff);
         _commands.Register(CommandIds.ScrollDiffPageLeft, "Scroll diff a page left", () => ScrollDiff(-1, page: true), CommandScope.Diff);
@@ -906,6 +912,7 @@ public sealed partial class WorkbenchHost : IDisposable
         {
             FocusRegion.FindBar => _find.Help(FindOptionKeys()),
             FocusRegion.Diff => DiffHelp(),
+            FocusRegion.Walkthrough => WalkthroughHelp(),
             FocusRegion.Explorer => ScopeHelp("Explorer", CommandScope.Explorer, ExplorerKeys),
             FocusRegion.Find => FindPaneHelp(),
             FocusRegion.Editor => _workbench.Editor.Group.Value is null ? null : ScopeHelp("Editor", CommandScope.Editor, GroupHelp()),
@@ -941,8 +948,11 @@ public sealed partial class WorkbenchHost : IDisposable
     private KeyColumn ReviewHelp()
     {
         var review = _workbench.Sidebar.Review;
-        KeyRow[] keys = review.OverviewHasFocus
-            ? [new("Enter", "Open the Overview"), new("↓", "To the files")]
+        var list = review.InWalkthrough ? "To the stops" : "To the files";
+        KeyRow[] keys = review.OverviewHasFocus ? [new("Enter", "Open the Overview"), new("↓", list)]
+            : review.WalkthroughButton.HasFocus ? [new("Enter", "Open the walkthrough"), new("↓", list)]
+            : review.ExitWalkthroughButton.HasFocus ? [new("Enter", "Close the walkthrough"), new("↑", "To the stops")]
+            : review.InWalkthrough ? StopsHelp()
             :
             [
                 new("Enter", "Open the file's diff"),
@@ -1123,6 +1133,14 @@ public sealed partial class WorkbenchHost : IDisposable
         keybindings.Bind("Ctrl+G N", CommandIds.NavigateForward);
         keybindings.Bind("Ctrl+G B", CommandIds.GitBlame);
         keybindings.Bind("Ctrl+G H", CommandIds.ToggleFileHistory);
+        keybindings.Bind("Ctrl+G W", CommandIds.GoToWalkthrough);
+        keybindings.Bind("Alt+PageDown", CommandIds.NextStop);
+        keybindings.Bind("Ctrl+H", CommandIds.StopWritingWalkthrough);
+        keybindings.Bind("Alt+PageUp", CommandIds.PreviousStop);
+        keybindings.Bind("Alt+CursorDown", CommandIds.NextStop);
+        keybindings.Bind("Alt+CursorUp", CommandIds.PreviousStop);
+        keybindings.Bind("PageUp", CommandIds.ScrollWalkthroughUp);
+        keybindings.Bind("PageDown", CommandIds.ScrollWalkthroughDown);
         keybindings.Bind("Ctrl+G F", CommandIds.RevealInExplorer);
         keybindings.Bind("Ctrl+G A", CommandIds.AiAssistance);
         keybindings.Bind("Ctrl+G D", CommandIds.GoToDefinition);
@@ -1345,7 +1363,8 @@ public sealed partial class WorkbenchHost : IDisposable
     }
 
     private void FocusEditorBody() =>
-        MoveFocus(_workbench.Editor.Group.ActiveDiffTab is null ? FocusRegion.Editor : FocusRegion.Diff);
+        MoveFocus(_workbench.Editor.Group.ActiveWalkthroughTab is not null ? FocusRegion.Walkthrough
+            : _workbench.Editor.Group.ActiveDiffTab is null ? FocusRegion.Editor : FocusRegion.Diff);
 
     /// <summary>Every focus move the workbench makes; one that can't land says so rather than going quiet (#228).</summary>
     private bool MoveFocus(FocusRegion region)
@@ -2242,6 +2261,7 @@ public sealed partial class WorkbenchHost : IDisposable
         _activeSymbolPicker?.Advance();
         if (_activeQuickInfo is not null && ReferenceEquals(_scopes.Top, _quickInfoScope) && !QuickInfoStillFits()) CloseQuickInfo();
         KeepCompletions();
+        FollowWalkthroughWriting();
         if (_workbench.IsAssistantShowing)
         {
             ShowingAssistant();
@@ -2975,6 +2995,13 @@ public sealed partial class WorkbenchHost : IDisposable
     /// <summary>Points the About line at the active editor's selection, or the lines around its cursor (#642).</summary>
     private void FollowEditor(bool reread = false)
     {
+        if (_workbench.Editor.Group.ActiveWalkthroughTab is { } walkthrough)
+        {
+            FollowWalkthrough(walkthrough, reread);
+            return;
+        }
+        if (_followedWalk != default) reread = true;
+        _followedWalk = default;
         var tab = _workbench.Editor.Group.ActiveTab;
         var at = (tab, tab?.SelectedRows, tab?.CursorRow);
         if (!reread && at == _followed) return;
@@ -3235,6 +3262,11 @@ public sealed partial class WorkbenchHost : IDisposable
 
     private void GoToChangeLine()
     {
+        if (_workbench.Editor.Group.ActiveWalkthroughTab is { } walkthrough)
+        {
+            if (walkthrough.Activate() is { } target) OpenWalkthroughLine(target);
+            return;
+        }
         if (_workbench.Editor.Group.ActiveDiffTab is not { } diff) return;
         // On a draft row (#188) Enter edits the draft, and on a thread row (#186) it reads the thread.
         if (diff.CurrentDraft is { } draft)
@@ -3566,11 +3598,20 @@ public sealed partial class WorkbenchHost : IDisposable
     }
 
     // Scoped commands, not the view's own bindings: the tab header claims Left/Right first (#193).
-    private void ScrollDiff(int direction, bool page = false) =>
+    private void ScrollDiff(int direction, bool page = false)
+    {
         _workbench.Editor.Group.ActiveDiffTab?.ScrollSideways(direction, page);
+        _workbench.Editor.Group.ActiveWalkthroughTab?.ScrollSideways(direction, page);
+    }
 
     private void MoveToChange(int direction)
     {
+        if (_workbench.Editor.Group.ActiveWalkthroughTab is { } walkthrough)
+        {
+            if (!(direction > 0 ? walkthrough.NextChange() : walkthrough.PreviousChange()))
+                _workbench.StatusBar.ShowMessage(direction > 0 ? "Last change in the walkthrough" : "First change in the walkthrough");
+            return;
+        }
         if (_workbench.Editor.Group.ActiveDiffTab is not { } diff) return;
         if (direction > 0 ? diff.NextChange() : diff.PreviousChange()) return;
         if (diff.History is not null) StepHistory(diff, direction);
@@ -4093,7 +4134,7 @@ public sealed partial class WorkbenchHost : IDisposable
         Load();
     }
 
-    private bool CanToggleViewed() => _focus.Region switch
+    private bool CanToggleViewed() => StopToMark() is not null || _focus.Region switch
     {
         FocusRegion.Review => _workbench.Sidebar.Review.CanToggleViewed,
         FocusRegion.Diff => ViewedSpot() is not null,
@@ -4123,6 +4164,11 @@ public sealed partial class WorkbenchHost : IDisposable
     /// </summary>
     private void ToggleViewed()
     {
+        if (StopToMark() is { } stop)
+        {
+            ToggleReviewed(stop);
+            return;
+        }
         var tab = _workbench.Sidebar.Review;
         if (tab.Review is not { Viewed: not null } review) return;
         var diff = _focus.Region == FocusRegion.Diff ? _workbench.Editor.Group.ActiveDiffTab : null;

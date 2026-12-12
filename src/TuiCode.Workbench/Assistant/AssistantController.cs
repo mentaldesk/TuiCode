@@ -156,19 +156,19 @@ public sealed class AssistantController : IAgentRequests, IDisposable
     private static bool IsSignIn(JsonRpcException e) =>
         e.Code == -32000 || e.Message.Contains("auth", StringComparison.OrdinalIgnoreCase) || e.Message.Contains("log in", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Puts <paramref name="question"/> to the agent, about <paramref name="context"/> unless the last question carried it already.</summary>
-    public void Ask(string question, AskContext? context)
+    /// <summary>Ends with the agent's stop reason, or null when it never answered. <paramref name="instructions"/> aren't shown in the chat.</summary>
+    public Task<string?> Ask(string question, AskContext? context, Instructions? instructions = null)
     {
-        if (IsAnswering || Agent is null) return;
+        if (IsAnswering || Agent is null) return Task.FromResult<string?>(null);
         if (context is not null && context == _sent) context = null;
         else _sent = context;
         Conversation.AddQuestion(question, context?.Label);
         IsAnswering = true;
         Raise();
-        _ = AskAsync(question, context);
+        return AskAsync(question, context, instructions);
     }
 
-    private async Task AskAsync(string question, AskContext? context)
+    private async Task<string?> AskAsync(string question, AskContext? context, Instructions? instructions)
     {
         try
         {
@@ -177,13 +177,13 @@ public sealed class AssistantController : IAgentRequests, IDisposable
         catch (Exception)
         {
             _post(Answered);
-            return;
+            return null;
         }
         var client = _client;
         if (client is null)
         {
             _post(Answered);
-            return;
+            return null;
         }
         _post(() =>
         {
@@ -192,13 +192,14 @@ public sealed class AssistantController : IAgentRequests, IDisposable
         });
         try
         {
-            var reason = await client.PromptAsync(Blocks(question, context, client.Info?.EmbeddedContext == true)).ConfigureAwait(false);
+            var reason = await client.PromptAsync(Blocks(question, context, client.Info?.EmbeddedContext == true, instructions)).ConfigureAwait(false);
             _post(() =>
             {
                 if (reason == "cancelled") Conversation.AddNote("Stopped.");
                 else if (reason is "refusal" or "max_tokens") Conversation.AddNote($"{client.Agent.Name} stopped: {reason.Replace('_', ' ')}.");
                 Answered();
             });
+            return reason;
         }
         catch (JsonRpcException e)
         {
@@ -217,6 +218,7 @@ public sealed class AssistantController : IAgentRequests, IDisposable
         {
             _post(Answered);
         }
+        return null;
     }
 
     private void Answered()
@@ -233,8 +235,23 @@ public sealed class AssistantController : IAgentRequests, IDisposable
         Raise();
     }
 
-    internal static IEnumerable<JsonNode> Blocks(string question, AskContext? context, bool embedded)
+    internal static IEnumerable<JsonNode> Blocks(string question, AskContext? context, bool embedded, Instructions? instructions = null)
     {
+        if (instructions is not null)
+        {
+            if (!embedded)
+            {
+                yield return Text($"{question}\n\n{instructions.Text}");
+                yield break;
+            }
+            yield return Text(question);
+            yield return new JsonObject
+            {
+                ["type"] = "resource",
+                ["resource"] = new JsonObject { ["uri"] = instructions.Uri, ["mimeType"] = "text/markdown", ["text"] = instructions.Text },
+            };
+            yield break;
+        }
         if (context is null)
         {
             yield return Text(question);
@@ -373,3 +390,6 @@ public sealed class AssistantController : IAgentRequests, IDisposable
 
     public void Dispose() => StopAgent();
 }
+
+/// <summary>What a task needs the agent to know, sent beside the question so the chat shows only the question.</summary>
+public sealed record Instructions(string Uri, string Text);

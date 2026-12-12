@@ -1,9 +1,11 @@
+using MentalDesk.Tui.Working;
 using System.Globalization;
 using System.Text;
 using Terminal.Gui.Configuration;
 using Terminal.Gui.Text;
 using MentalDesk.Tui.Loading;
 using TuiCode.Abstractions;
+using TuiCode.Editor;
 using TuiCode.Icons;
 using TuiCode.Syntax;
 using TuiCode.Workbench.Git;
@@ -32,6 +34,11 @@ public sealed class ReviewView : View
     private readonly VerbatimLabel _draftReview;
     private readonly VerbatimLabel _viewed;
     private readonly Button _overview;
+    private readonly Button _walkthrough;
+    private readonly Button _exitWalkthrough;
+    private readonly VerbatimLabel _reviewed;
+    private readonly WorkLine _writing;
+    private readonly StopsView _stops;
     private readonly Line _rule;
     private readonly TreeView<ReviewNode> _files;
     private CancellationTokenSource? _loading;
@@ -49,6 +56,15 @@ public sealed class ReviewView : View
     /// <summary>Raised by Enter on a file's outdated threads (#186), for a tab to read them in.</summary>
     public event EventHandler<(BranchReview Review, ReviewOutdatedNode Node)>? OutdatedThreadsActivated;
 
+    /// <summary>Raised by the Walkthrough button (#719).</summary>
+    public event EventHandler<BranchReview>? WalkthroughActivated;
+
+    /// <summary>Raised by the Exit walkthrough button, for the workbench to close the walkthrough's tab.</summary>
+    public event EventHandler? WalkthroughExited;
+
+    /// <summary>Raised by Enter on a stop in walkthrough mode, with its number; 0 is the introduction.</summary>
+    public event EventHandler<int>? StopActivated;
+
     /// <summary>Raised once the PR's review threads are in, so open diffs can show them (#186).</summary>
     public event EventHandler<BranchReview>? ThreadsLoaded;
 
@@ -62,6 +78,11 @@ public sealed class ReviewView : View
     public LoadStateView? LoadState { get; set; }
 
     public Func<IDirectoryInfo?>? RootProvider { get; set; }
+
+    /// <summary>Whether the branch has a walkthrough, or an agent to write one; the Walkthrough button shows only then.</summary>
+    public Func<BranchReview, bool>? CanWalkThrough { get; set; }
+
+    private bool _canWalkThrough;
 
     public BranchReview? Review { get; private set; }
 
@@ -86,7 +107,41 @@ public sealed class ReviewView : View
     public string ViewedText => _viewed.Text;
 
     /// <summary>Whether <c>tv</c> has something to mark: a file or folder is selected, and the viewed files have loaded (#396, #399).</summary>
-    public bool CanToggleViewed => Review is { Viewed: not null } && _files.SelectedObject is ReviewFileNode or ReviewFolderNode;
+    public bool CanToggleViewed => !InWalkthrough && Review is { Viewed: not null } && _files.SelectedObject is ReviewFileNode or ReviewFolderNode;
+
+    /// <summary>Whether the tab lists a walkthrough's stops (#719) rather than the files.</summary>
+    public bool InWalkthrough { get; private set; }
+
+    /// <summary>The stop selected in walkthrough mode; 0 is the introduction.</summary>
+    public int SelectedStop => _stops.Selected;
+
+    public bool StopsHaveFocus => _stops.HasFocus;
+
+    /// <summary>What the foot says in walkthrough mode, e.g. <c>Reviewed 3 of 14</c>.</summary>
+    public string ReviewedText => _reviewed.Text;
+
+    public string WritingText => _writing.Says;
+
+    public bool WritingSpins => _writing.Spinning;
+
+    /// <summary>The foot's line saying how far the agent has got writing the walkthrough, with a spinner once it's taken a moment.</summary>
+    public Work StartWriting(string text, (string Text, Action Run)? stop)
+    {
+        _stops.Writing = true;
+        return _writing.Start(text, stop);
+    }
+
+    public void WritingEnded() => _stops.Writing = false;
+
+    public bool HasWalkthroughButton => _walkthrough.Visible;
+
+    public bool HasExitWalkthrough => _exitWalkthrough.Visible;
+
+    internal Button WalkthroughButton => _walkthrough;
+
+    internal Button ExitWalkthroughButton => _exitWalkthrough;
+
+    internal StopsView Stops => _stops;
 
     /// <summary>Where the marks are kept on a branch with no PR (#400); null until a folder is open.</summary>
     public LocalViewedFiles? LocalViewed { get; private set; }
@@ -145,6 +200,28 @@ public sealed class ReviewView : View
             e.Handled = true;
             if (Review is { PullRequest: not null } review) PullRequestActivated?.Invoke(this, review);
         };
+        _walkthrough = AppButton.Secondary("Walkthrough");
+        _walkthrough.Visible = false;
+        _walkthrough.Accepting += (_, e) =>
+        {
+            e.Handled = true;
+            if (Review is { } review) WalkthroughActivated?.Invoke(this, review);
+        };
+        _exitWalkthrough = AppButton.Secondary("Exit walkthrough");
+        _exitWalkthrough.Visible = false;
+        _exitWalkthrough.Y = Pos.AnchorEnd(1);
+        _exitWalkthrough.Accepting += (_, e) =>
+        {
+            e.Handled = true;
+            WalkthroughExited?.Invoke(this, EventArgs.Empty);
+        };
+        _reviewed = new VerbatimLabel { X = 0, Y = Pos.AnchorEnd(3), Width = Dim.Fill(), Text = string.Empty, Visible = false };
+        _writing = new WorkLine { Y = Pos.AnchorEnd(4) };
+        _writing.VisibleChanged += (_, _) => _stops.Height = Dim.Fill(_writing.Visible ? 4 : 3);
+        _stops = new StopsView { X = 0, Y = 1, Width = Dim.Fill(), Height = Dim.Fill(3), Visible = false };
+        _stops.Chosen += (_, stop) => StopActivated?.Invoke(this, stop);
+        _stops.LeftTop += (_, _) => FirstButton()?.SetFocus();
+        _stops.LeftBottom += (_, _) => _exitWalkthrough.SetFocus();
         _rule = new Line { X = 0, Y = 0, Width = Dim.Fill(), Visible = false };
         _files = new TreeView<ReviewNode>
         {
@@ -162,16 +239,17 @@ public sealed class ReviewView : View
             else if (e.Model is ReviewFolderNode folder) DrawFolder(e, folder);
         };
         if (icons is not null) icons.Changed += (_, _) => _files.SetNeedsDraw();
-        Add(_title, _header, _totals, _checks, _threadCounts, _hint, _overview, _rule, _files, _viewed, _draftReview);
+        Add(_title, _header, _totals, _checks, _threadCounts, _hint, _overview, _walkthrough, _rule, _files, _stops, _viewed, _draftReview,
+            _reviewed, _writing, _exitWalkthrough);
 
         ViewportChanged += (_, _) => LayoutHeader();
         _files.Activated += (_, _) => ActivateSelected();
         // Same TG quirk as the explorer: Enter maps to Command.Activate but doesn't raise Activated.
         _files.KeyDown += (_, key) =>
         {
-            if (key == Key.CursorUp && _overview.Visible && ReferenceEquals(_files.SelectedObject, FirstNode()))
+            if (key == Key.CursorUp && FirstButton() is { } button && ReferenceEquals(_files.SelectedObject, FirstNode()))
             {
-                _overview.SetFocus();
+                button.SetFocus();
                 key.Handled = true;
                 return;
             }
@@ -179,10 +257,19 @@ public sealed class ReviewView : View
             ActivateSelected();
             key.Handled = true;
         };
-        _overview.KeyDown += (_, key) =>
+        foreach (var button in new[] { _overview, _walkthrough })
         {
-            if (key != Key.CursorDown || !_files.Visible) return;
-            FocusList();
+            button.KeyDown += (_, key) =>
+            {
+                if (key != Key.CursorDown || !(_files.Visible || _stops.Visible)) return;
+                FocusList();
+                key.Handled = true;
+            };
+        }
+        _exitWalkthrough.KeyDown += (_, key) =>
+        {
+            if (key != Key.CursorUp) return;
+            _stops.SetFocus();
             key.Handled = true;
         };
     }
@@ -326,7 +413,15 @@ public sealed class ReviewView : View
     /// <summary>Stacks the foot's lines under the file list, <c>Viewed n of m</c> above the draft review.</summary>
     private void LayoutFoot()
     {
-        var text = Review?.ViewedLine ?? string.Empty;
+        _exitWalkthrough.Visible = InWalkthrough;
+        _reviewed.Visible = InWalkthrough && _stops.Walkthrough is { Stops.Count: > 0 };
+        if (!InWalkthrough) _writing.Visible = false;
+        _stops.Height = Dim.Fill(_writing.Visible ? 4 : 3);
+        _reviewed.Text = _stops.Walkthrough is { } walkthrough
+            ? $"Reviewed {walkthrough.Stops.Count(s => _stops.IsReviewed(s.Number))} of {walkthrough.Stops.Count}"
+            : string.Empty;
+        _draftReview.Visible = !InWalkthrough && _draftReview.Text.Length > 0;
+        var text = InWalkthrough ? string.Empty : Review?.ViewedLine ?? string.Empty;
         _viewed.Text = text;
         _viewed.Visible = text.Length > 0;
         _viewed.Y = Pos.AnchorEnd(_draftReview.Visible ? 2 : 1);
@@ -345,9 +440,48 @@ public sealed class ReviewView : View
     /// <summary>Focuses the file list, or the tab itself while there's no list to show.</summary>
     public bool FocusList()
     {
+        if (InWalkthrough) return _stops.SetFocus();
         if (!_files.Visible) return SetFocus();
         _files.SelectedObject ??= FirstFile();
         return _files.SetFocus();
+    }
+
+    /// <summary>Lists <paramref name="walkthrough"/>'s stops in place of the files (#719), <paramref name="stop"/> selected.</summary>
+    public void ShowWalkthrough(Walkthrough walkthrough, IReadOnlySet<int> reviewed, int stop)
+    {
+        var listHadFocus = _files.HasFocus || _walkthrough.HasFocus;
+        InWalkthrough = true;
+        _stops.Show(walkthrough, reviewed);
+        _stops.Select(stop);
+        _files.Visible = false;
+        _stops.Visible = true;
+        LayoutHeader();
+        LayoutFoot();
+        if (listHadFocus) _stops.SetFocus();
+    }
+
+    /// <summary>Back to the files, as the walkthrough's tab closes.</summary>
+    public void ExitWalkthrough()
+    {
+        if (!InWalkthrough) return;
+        var stopsHadFocus = _stops.HasFocus || _exitWalkthrough.HasFocus;
+        InWalkthrough = false;
+        _stops.Visible = false;
+        _writing.Visible = false;
+        _stops.Writing = false;
+        _canWalkThrough = Review is { Changes.Count: > 0 } review && CanWalkThrough?.Invoke(review) == true;
+        _files.Visible = Review is { Changes.Count: > 0 };
+        LayoutHeader();
+        LayoutFoot();
+        if (stopsHadFocus) FocusList();
+    }
+
+    public void SelectStop(int stop) => _stops.Select(stop);
+
+    public void SetReviewed(IReadOnlySet<int> reviewed)
+    {
+        _stops.SetReviewed(reviewed);
+        LayoutFoot();
     }
 
     /// <summary>Moves the selection to <paramref name="path"/> without taking focus; false when it isn't listed.</summary>
@@ -475,6 +609,7 @@ public sealed class ReviewView : View
         selectedThread ??= SelectedThread;
         Review = result.Value;
         if (result.Value is null) _hintText = string.Empty;
+        _canWalkThrough = result.Value is { Changes.Count: > 0 } branch && CanWalkThrough?.Invoke(branch) == true;
 
         _files.ClearObjects();
         if (result.Value is { Changes.Count: > 0 } review)
@@ -486,7 +621,7 @@ public sealed class ReviewView : View
             _files.SelectedObject = _selectWhenLoaded is { } restored
                 ? FindFile(restored) ?? InPlaceOf(restored)
                 : FindThread(selectedThread) ?? (ReviewNode?)FindFile(selected) ?? FindFolder(selectedFolder) ?? (ReviewNode?)FirstFile();
-            _files.Visible = true;
+            _files.Visible = !InWalkthrough;
         }
         else
         {
@@ -556,11 +691,18 @@ public sealed class ReviewView : View
             if (label.Visible) label.Y = row++;
         }
         _overview.Visible = Review is { PullRequest: not null };
-        if (_overview.Visible) _overview.Y = row++;
-        else if (_overview.HasFocus) FocusList();
-        _rule.Visible = row > 0 && _files.Visible;
+        _walkthrough.Visible = !InWalkthrough && _canWalkThrough;
+        if (_overview.Visible || _walkthrough.Visible)
+        {
+            _overview.Y = row;
+            _walkthrough.Y = row++;
+            _walkthrough.X = _overview.Visible ? Pos.Right(_overview) + 1 : 0;
+        }
+        if ((_overview.HasFocus && !_overview.Visible) || (_walkthrough.HasFocus && !_walkthrough.Visible)) FocusList();
+        _rule.Visible = row > 0 && (_files.Visible || _stops.Visible);
         if (_rule.Visible) _rule.Y = row++;
         _files.Y = row;
+        _stops.Y = row;
         SetNeedsDraw();
     }
 
@@ -570,6 +712,8 @@ public sealed class ReviewView : View
     private ReviewFileNode? FirstFile() => AllFiles().FirstOrDefault();
 
     private ReviewNode? FirstNode() => (_files.Objects ?? []).FirstOrDefault();
+
+    private Button? FirstButton() => _overview.Visible ? _overview : _walkthrough.Visible ? _walkthrough : null;
 
     private ReviewThreadNode? FindThread(GitHubReviewThread? thread) =>
         thread is null ? null : AllFiles()

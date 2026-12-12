@@ -47,6 +47,11 @@ public sealed class EditorGroup : PaneTabs
     /// <summary>The active read-only document (#185), or null while another kind of tab is active.</summary>
     public DocumentTab? ActiveDocumentTab => Value as DocumentTab;
 
+    public WalkthroughTab? ActiveWalkthroughTab => Value as WalkthroughTab;
+
+    /// <summary>The walkthrough (#719) open in this group, active or not.</summary>
+    public WalkthroughTab? WalkthroughTab => TabCollection.OfType<WalkthroughTab>().FirstOrDefault();
+
     public SyntaxHighlighter? Syntax => _syntax;
 
     public IReadOnlyList<EditorTab> Tabs => _byPath.Values.ToArray();
@@ -141,6 +146,12 @@ public sealed class EditorGroup : PaneTabs
         Add(tab);
         Value = tab;
         return tab;
+    }
+
+    public void OpenWalkthrough(WalkthroughTab tab)
+    {
+        Add(tab);
+        Value = tab;
     }
 
     /// <summary>Focuses the open document for <paramref name="path"/>; null when there is none.</summary>
@@ -452,6 +463,7 @@ public sealed class EditorGroup : PaneTabs
         EditorTab tab => tab.FocusContent(),
         DiffTab diff => diff.SetFocus(),
         DocumentTab document => document.FocusContent(),
+        WalkthroughTab walkthrough => walkthrough.SetFocus(),
         _ => false,
     };
 
