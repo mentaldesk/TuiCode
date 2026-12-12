@@ -1016,6 +1016,8 @@ public class CompareToSavedHostTests : StaticConfigurationTest
             new("Enter", "Go to this line"),
             new("← →", "Scroll sideways"),
             new("Shift+← →", "Page sideways"),
+            new("Shift+↑ ↓", "Select lines, as dragging does"),
+            new("Ctrl+C", "Copy the selected lines, or this row"),
             new("Ctrl+\\", "Move to other group"),
         ], help.Sheet.Here!.Rows());
     }
