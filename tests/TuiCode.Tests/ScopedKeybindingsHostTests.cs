@@ -383,6 +383,8 @@ public class ScopedKeybindingsHostTests : StaticConfigurationTest
             CommandIds.ToggleMatchCase, CommandIds.ToggleWholeWord, CommandIds.ToggleIgnoredFiles,
             // Run on a file tab and a diff tab alike, whose keys are in Editor and Diff.
             CommandIds.CopyPermalink, CommandIds.OpenOnGitHub, CommandIds.RevealInExplorer,
+            // Run from the walkthrough's tab and the Review tab's stops alike, whose keys are in Diff and Review.
+            CommandIds.GoToWalkthrough, CommandIds.CloseWalkthrough, CommandIds.NextStop, CommandIds.PreviousStop, CommandIds.RewriteWalkthrough,
             .. Enumerable.Range(1, 9).Select(CommandIds.FocusEditorByIndex),
         ];
 
