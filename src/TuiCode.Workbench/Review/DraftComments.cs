@@ -36,9 +36,9 @@ public sealed class DraftComments(IFileSystem fs, string folder)
     public IReadOnlyList<DraftComment> On(string path) =>
         [.. _drafts.Where(d => string.Equals(d.Path, path, StringComparison.Ordinal))];
 
-    public void Add(string path, int line, string body)
+    public void Add(string path, int line, string body, int? startLine = null)
     {
-        _drafts.Add(new DraftComment(path, line, body));
+        _drafts.Add(new DraftComment(path, line, body, startLine < line ? startLine : null));
         Write();
     }
 
@@ -97,7 +97,7 @@ public sealed class DraftComments(IFileSystem fs, string folder)
         try
         {
             return entry["Path"]?.GetValue<string>() is { } path && entry["Line"]?.GetValue<int>() is { } line
-                ? new DraftComment(path, line, entry["Body"]?.GetValue<string>() ?? string.Empty)
+                ? new DraftComment(path, line, entry["Body"]?.GetValue<string>() ?? string.Empty, entry["StartLine"]?.GetValue<int>())
                 : null;
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException)
@@ -118,7 +118,11 @@ public sealed class DraftComments(IFileSystem fs, string folder)
             }
             var array = new JsonArray();
             foreach (var draft in _drafts)
-                array.Add((JsonNode)new JsonObject { ["Path"] = draft.Path, ["Line"] = draft.Line, ["Body"] = draft.Body });
+            {
+                var entry = new JsonObject { ["Path"] = draft.Path, ["Line"] = draft.Line, ["Body"] = draft.Body };
+                if (draft.StartLine is { } start) entry["StartLine"] = start;
+                array.Add((JsonNode)entry);
+            }
             fs.Directory.CreateDirectory(folder);
             fs.File.WriteAllText(path, array.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         }

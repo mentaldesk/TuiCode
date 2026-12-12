@@ -116,6 +116,22 @@ public class WalkthroughTests
     }
 
     [Fact]
+    public void A_range_across_two_hunks_shows_a_gap_where_git_leaves_lines_out()
+    {
+        string[] before = [.. Enumerable.Range(1, 20).Select(i => $"line {i}")];
+        var after = before.ToArray();
+        after[1] = "changed 2";
+        after[17] = "changed 18";
+        var file = new FileDiff("a.txt", before, after);
+        var walkthrough = new Walkthrough(null, [], [Stop(1, "Both", [new WalkthroughRange("a.txt", 1, 20)])]);
+
+        var rows = WalkthroughPage.Lay(walkthrough, 1, Files(file), 80, moreOpen: false, "intro");
+
+        var code = rows.Where(r => r.Kind is PageRowKind.Code or PageRowKind.Gap).Select(r => r.Kind == PageRowKind.Gap ? "gap" : r.Line.Text).ToList();
+        Assert.Equal(["line 4", "line 5", "gap", "line 15", "line 16"], code[4..9]);
+    }
+
+    [Fact]
     public void More_changes_stay_folded_until_opened()
     {
         var file = new FileDiff("b.txt", ["x"], ["y"]);
@@ -159,17 +175,37 @@ public class WalkthroughTests
     }
 
     [Fact]
+    public void A_stop_s_fingerprint_changes_with_its_lines_and_nothing_else()
+    {
+        var walkthrough = Walkthrough.Parse(Json)!;
+        var stop = walkthrough.Stops[0];
+        string[] before = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        var after = before.ToArray();
+        after[1] = "B";
+        var other = after.ToArray();
+        other[8] = "I";
+        var touched = after.ToArray();
+        touched[2] = "C";
+
+        var print = WalkthroughPage.Fingerprint(stop, Files(new FileDiff("a.txt", before, after)));
+
+        Assert.Equal(print, WalkthroughPage.Fingerprint(stop, Files(new FileDiff("a.txt", before, after))));
+        Assert.Equal(print, WalkthroughPage.Fingerprint(stop, Files(new FileDiff("a.txt", before, other))));
+        Assert.NotEqual(print, WalkthroughPage.Fingerprint(stop, Files(new FileDiff("a.txt", before, touched))));
+    }
+
+    [Fact]
     public void Reviewed_stops_are_kept_per_branch()
     {
         var fs = new MockFileSystem();
         var store = new WalkthroughStore(fs, "/home/.tui/walkthroughs");
         var review = Review("feature");
 
-        store.SetReviewed(review, 3, true);
-        store.SetReviewed(review, 1, true);
-        store.SetReviewed(review, 3, false);
+        store.SetReviewed(review, 3, "c3");
+        store.SetReviewed(review, 1, "a1");
+        store.SetReviewed(review, 3, null);
 
-        Assert.Equal([1], store.Reviewed(review));
+        Assert.Equal(new Dictionary<int, string> { [1] = "a1" }, store.Reviewed(review));
         Assert.Empty(store.Reviewed(Review("other")));
     }
 
@@ -219,7 +255,7 @@ public class WalkthroughTests
         var store = new WalkthroughStore(fs, "/home/.tui/walkthroughs");
         var review = Review("feature");
         fs.AddFile(store.PathFor(review), new MockFileData(Json));
-        store.SetReviewed(review, 1, true);
+        store.SetReviewed(review, 1, "a1");
 
         store.Clear(review);
 

@@ -181,7 +181,7 @@ public class BlameHostTests : StaticConfigurationTest
         Assert.False(revert);
         Assert.False(revertAll);
         Assert.False(goToLine);
-        Assert.Equal(["Next change", "Previous change", "Scroll sideways", "Page sideways", "Move to other group"], help!.Sheet.Here!.Rows().Select(row => row.Label));
+        Assert.Equal(["Next change", "Previous change", "Scroll sideways", "Page sideways", "Select lines, as dragging does", "Copy the selected lines, or this row", "Move to other group"], help!.Sheet.Here!.Rows().Select(row => row.Label));
         Assert.False(group.Tabs.Single().IsDirty);
         Assert.Equal((null, null), (diff.Source, diff.Review));
     }
