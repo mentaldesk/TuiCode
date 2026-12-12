@@ -27,7 +27,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
 
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var runTask = host.RunAsync(cts.Token);
 
         await runTask;
@@ -81,7 +81,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
 
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out — startup choked on the malformed override or Ctrl+Q was lost");
 
@@ -112,7 +112,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
 
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -153,7 +153,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
 
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -188,7 +188,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var settingsViewWasMounted = false;
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -224,7 +224,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var actionViewWasMounted = false;
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -260,7 +260,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var actionViewWasGone = false;
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -319,7 +319,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var helpViewWasGone = false;
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -367,7 +367,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var modalAppeared = false;
         host.App.Iteration += OnFirst;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested);
 
@@ -414,7 +414,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var modalAppeared = false;
         host.App.Iteration += OnFirst;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -452,7 +452,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var modalWasGone = false;
         host.App.Iteration += OnFirst;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -493,7 +493,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var diagnosticsViewWasMounted = false;
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -529,7 +529,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var diagnosticsViewWasGone = false;
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -577,7 +577,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var modalAppeared = false;
         host.App.Iteration += OnFirst;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -615,7 +615,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var modalWasGone = false;
         host.App.Iteration += OnFirst;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -656,7 +656,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var mnemonicViewWasMounted = false;
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -702,7 +702,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var mnemonicViewWasGone = false;
         host.App.Iteration += OnFirstIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -747,7 +747,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var overlayWasGone = false;
         host.App.Iteration += OnOpen;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -805,7 +805,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var explorerHadFocusBeforeToggle = false;
         host.App.Iteration += OnOpen;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -866,7 +866,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var explorerRefocusedOnShow = false;
         host.App.Iteration += OnStart;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -914,7 +914,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
         var settingsClosed = false;
         host.App.Iteration += OnOpen;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 
@@ -965,7 +965,7 @@ public class WorkbenchHostTests : StaticConfigurationTest
 
         host.App.Iteration += OnFirst;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 

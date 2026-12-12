@@ -72,6 +72,10 @@ public static class CommandIds
     public const string ScrollDiffRight = "diff.action.scrollRight";
     public const string ScrollDiffPageLeft = "diff.action.scrollPageLeft";
     public const string ScrollDiffPageRight = "diff.action.scrollPageRight";
+    public const string SelectLineUp = "diff.action.selectLineUp";
+    public const string SelectLineDown = "diff.action.selectLineDown";
+    public const string CopyLines = "diff.action.copyLines";
+    public const string ClearLineSelection = "diff.action.clearSelection";
 
     public const string DiagnosticsClose = "diagnostics.action.close";
     public const string AboutClose = "about.action.close";

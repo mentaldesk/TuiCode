@@ -4,7 +4,7 @@ using TuiCode.Search;
 
 namespace TuiCode.Workbench.Find;
 
-/// <summary>What the find bar searches: a file tab's buffer, or both sides of a diff (#413).</summary>
+/// <summary>What the find bar searches: a file tab's buffer, both sides of a diff (#413), or a walkthrough (#719).</summary>
 internal abstract class FindTarget
 {
     public abstract View View { get; }
@@ -32,8 +32,46 @@ internal abstract class FindTarget
     {
         EditorTab tab => new EditorTarget(tab),
         DiffTab diff => new DiffTarget(diff),
+        WalkthroughTab walkthrough => new WalkthroughFindTarget(walkthrough),
         _ => null,
     };
+
+    /// <summary>Every stop's rows in reading order: a match's <see cref="TextMatch.Row"/> is its stop times <see cref="RowsPerStop"/> plus its row.</summary>
+    private sealed class WalkthroughFindTarget(WalkthroughTab tab) : FindTarget
+    {
+        private const int RowsPerStop = 1_000_000;
+
+        public override View View => tab;
+        public override bool CanReplace => false;
+        public override bool ContentHasFocus => tab.IsFocused;
+        public override (int Row, int Column) Origin => (tab.Origin.Stop * RowsPerStop + tab.Origin.Row, 0);
+        public override string SelectedText => string.Empty;
+
+        public override event EventHandler? ContentChanged
+        {
+            add => tab.ContentChanged += value;
+            remove => tab.ContentChanged -= value;
+        }
+
+        public override IReadOnlyList<TextMatch> FindAll(string query, MatchOptions options)
+        {
+            var matches = new List<TextMatch>();
+            if (query.Length == 0) return matches;
+            foreach (var (stop, row, text) in tab.SearchRows())
+            foreach (var match in TextSearch.FindAll([text], query, options))
+                matches.Add(match with { Row = stop * RowsPerStop + row });
+            return matches;
+        }
+
+        public override void SetHighlights(IReadOnlyList<TextMatch> matches) => tab.SetHighlights([.. matches.Select(ToWalkthrough)]);
+        public override void Select(TextMatch match) => tab.ShowMatch(ToWalkthrough(match));
+        public override void ClearSelection() => tab.ClearCurrentMatch();
+        public override void Replace(TextMatch match, string replacement) => throw new NotSupportedException();
+        public override void SetHeader(View? header) => tab.SetHeader(header);
+
+        private static WalkthroughMatch ToWalkthrough(TextMatch match) =>
+            new(match.Row / RowsPerStop, match.Row % RowsPerStop, match.Column, match.Length);
+    }
 
     private sealed class EditorTarget(EditorTab tab) : FindTarget
     {

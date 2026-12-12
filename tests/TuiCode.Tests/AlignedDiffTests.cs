@@ -267,4 +267,31 @@ public class AlignedDiffTests
         Assert.Equal([new ChangeBlock(1, 1, 1, 1, 1, 1), new ChangeBlock(3, 3, 3, 1, 3, 1)],
             diff.ChangeBlocks.Select(diff.Block));
     }
+
+    [Fact]
+    public void InOneHunk_takes_a_change_and_three_rows_either_side_as_git_prints_it()
+    {
+        string[] before = [.. Enumerable.Range(1, 30).Select(i => $"{i}")];
+        var after = before.ToArray();
+        after[4] = "five";
+        after[24] = "twenty-five";
+        var diff = AlignedDiff.Compute(before, after);
+
+        Assert.True(diff.InOneHunk(1, 7));
+        Assert.False(diff.InOneHunk(0, 4));
+        Assert.False(diff.InOneHunk(4, 24));
+        Assert.True(diff.InOneHunk(21, 27));
+    }
+
+    [Fact]
+    public void InOneHunk_joins_changes_whose_context_meets()
+    {
+        string[] before = [.. Enumerable.Range(1, 20).Select(i => $"{i}")];
+        var after = before.ToArray();
+        after[4] = "five";
+        after[11] = "twelve";
+        var diff = AlignedDiff.Compute(before, after);
+
+        Assert.True(diff.InOneHunk(4, 11));
+    }
 }

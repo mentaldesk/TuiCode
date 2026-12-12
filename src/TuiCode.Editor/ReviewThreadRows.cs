@@ -34,7 +34,9 @@ public static class ReviewThreadRows
     }
 
     /// <summary>A draft line comment's one row (#188), drawn like a thread's.</summary>
-    public static ThreadRow ForDraft(DraftComment draft) => new($"{Gutter} Draft: {FirstLine(draft.Body)}");
+    public static ThreadRow ForDraft(DraftComment draft) => draft.StartLine is null
+        ? new($"{Gutter} Draft: {FirstLine(draft.Body)}")
+        : new($"{Gutter} Draft on lines {draft.Lines}: {FirstLine(draft.Body)}");
 
     private static string? Replies(int replies) => replies switch
     {

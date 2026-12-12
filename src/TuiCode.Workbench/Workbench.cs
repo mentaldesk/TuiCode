@@ -237,7 +237,7 @@ public sealed class Workbench : Window
         _ => null,
     };
 
-    private void ShowCopy(CopyOutcome outcome)
+    internal void ShowCopy(CopyOutcome outcome)
     {
         if (outcome is CopyOutcome.Failed(var reason))
         {
@@ -257,7 +257,7 @@ public sealed class Workbench : Window
         StatusBar.SetSelection(tab?.CaretCount ?? 1, tab?.CountSelection()?.Characters);
         ShowConflicts(tab);
         StatusBar.SetDiffStatus(Editor.Group.ActiveDiffTab is { IsFocused: true } diff
-            ? string.Join("  •  ", new[] { BranchReview.SpotLabel(diff.Review, Sidebar.Review.Review), diff.History?.Label, diff.LineCounts, diff.ChangeStatus }.Where(part => !string.IsNullOrEmpty(part)))
+            ? string.Join("  •  ", new[] { BranchReview.SpotLabel(diff.Review, Sidebar.Review.Review), diff.History?.Label, diff.LineCounts, diff.ChangeStatus, diff.SelectionStatus }.Where(part => !string.IsNullOrEmpty(part)))
             : Editor.Group.ActiveWalkthroughTab is { IsFocused: true } walkthrough ? walkthrough.Status : null);
     }
 
