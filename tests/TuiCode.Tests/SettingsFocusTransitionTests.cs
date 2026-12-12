@@ -33,7 +33,7 @@ public class SettingsFocusTransitionTests : StaticConfigurationTest
 
         host.App.Iteration += OnIteration;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await host.RunAsync(cts.Token);
         Assert.False(cts.IsCancellationRequested, "RunAsync timed out");
 

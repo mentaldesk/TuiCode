@@ -25,6 +25,14 @@ public class DraftCommentsTests
     }
 
     [Fact]
+    public void A_draft_on_a_range_of_lines_is_back_after_restarting()
+    {
+        Open("/work", 188).Add("src/a.cs", 14, "Extract this?", 12);
+
+        Assert.Equal([new DraftComment("src/a.cs", 14, "Extract this?", 12)], Open("/work", 188).All);
+    }
+
+    [Fact]
     public void Each_pull_request_has_its_own_drafts()
     {
         Open("/work", 188).Add("src/a.cs", 12, "On 188");

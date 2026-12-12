@@ -360,4 +360,12 @@ public class GitHubCliTests
             return false;
         }
     });
+
+    [Fact]
+    public void ReviewBody_posts_a_draft_on_a_range_of_lines_from_its_start_line()
+    {
+        var body = GitHubCli.ReviewBody(GitHubReviewVerdict.Comment, "", [new DraftComment("src/a.cs", 14, "Extract this?", 12)]);
+
+        Assert.Contains("""{"path":"src/a.cs","line":14,"side":"RIGHT","body":"Extract this?","start_line":12,"start_side":"RIGHT"}""", body);
+    }
 }

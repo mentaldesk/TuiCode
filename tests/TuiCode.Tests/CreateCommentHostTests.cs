@@ -447,6 +447,97 @@ public class CreateCommentHostTests : StaticConfigurationTest
         Assert.Equal("Hi", body);
     }
 
+    [Fact]
+    public async Task Shift_arrows_select_lines_and_cc_drafts_one_comment_on_them()
+    {
+        TwoChanges();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+
+        await OpenDiff(host, workbench, commands);
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.NextChange),
+            () =>
+            {
+                host.App.InjectKey(Key.CursorDown.WithShift);
+                host.App.InjectKey(Key.CursorDown.WithShift);
+            },
+            () => workbench.Editor.Group.ActiveDiffTab!.Selection == (1, 3),
+            () => commands.TryExecute(CommandIds.CreateComment),
+            () => Dialog(workbench) is not null,
+            () =>
+            {
+                Assert.Equal("Comment on src/a.txt:2–4", Dialog(workbench)!.Title);
+                Type(host, "Extract this?");
+                host.App.InjectKey(Key.Enter.WithCtrl);
+            },
+            () => Dialog(workbench) is null);
+
+        var diff = workbench.Editor.Group.ActiveDiffTab!;
+        Assert.Equal([new DraftComment("src/a.txt", 4, "Extract this?", 2)], diff.Drafts);
+        Assert.Null(diff.Selection);
+    }
+
+    [Fact]
+    public async Task Cc_on_lines_from_two_changes_says_GitHub_takes_a_comment_on_one()
+    {
+        TwoChanges();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+
+        await OpenDiff(host, workbench, commands);
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.NextChange),
+            () =>
+            {
+                for (var i = 0; i < 17; i++) host.App.InjectKey(Key.CursorDown.WithShift);
+            },
+            () => workbench.Editor.Group.ActiveDiffTab!.Selection == (1, 18),
+            () => commands.TryExecute(CommandIds.CreateComment),
+            () => workbench.StatusBar.DisplayedText.StartsWith("Select lines of one change", StringComparison.Ordinal));
+
+        Assert.Null(Dialog(workbench));
+        Assert.Empty(workbench.Editor.Group.ActiveDiffTab!.Drafts);
+    }
+
+    [Fact]
+    public async Task Ctrl_C_copies_the_selected_lines_and_Esc_clears_the_selection()
+    {
+        TwoChanges();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        string? copied = null;
+        host.CopyToClipboard = text =>
+        {
+            copied = text;
+            return new TuiCode.Editor.CopyOutcome.Copied(text.Split('\n').Length, text.Length);
+        };
+
+        await OpenDiff(host, workbench, commands);
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.NextChange),
+            () => host.App.InjectKey(Key.CursorDown.WithShift),
+            () => host.App.InjectKey(Key.C.WithCtrl),
+            () => copied is not null,
+            () => host.App.InjectKey(Key.Esc),
+            () => workbench.Editor.Group.ActiveDiffTab!.Selection is null);
+
+        Assert.Equal("changed 2\nline 3", copied);
+    }
+
+    // Twenty lines, changed at lines 2 and 19, so far enough apart to be two hunks.
+    private void TwoChanges()
+    {
+        var before = Enumerable.Range(1, 20).Select(i => $"line {i}").ToArray();
+        var after = before.ToArray();
+        after[1] = "changed 2";
+        after[18] = "changed 19";
+        var text = string.Join("\n", after) + "\n";
+        _fs.AddFile("/work/src/a.txt", new MockFileData(text));
+        _git.RepoFiles["b45e:src/a.txt"] = string.Join("\n", before) + "\n";
+        _git.RepoFiles[$"{Head}:src/a.txt"] = text;
+    }
+
     /// <summary>Opens the review's only file as a diff, with its threads and drafts in.</summary>
     private static Task OpenDiff(WorkbenchHost host, Workbench.Workbench workbench, CommandService commands) =>
         HostSteps.Run(host,
