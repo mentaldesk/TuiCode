@@ -368,6 +368,49 @@ public class StartupArgumentsTests
         Assert.True(target.RememberTabs);
     }
 
+    [Theory]
+    [InlineData("--pr", "6109")]
+    [InlineData("--pr", "#6109")]
+    [InlineData("--pr=6109")]
+    public void Pr_names_a_pull_request_by_number_and_its_value_is_not_a_path(params string[] args)
+    {
+        var target = Resolve(["src/a.cs", .. args]);
+
+        Assert.Equal(new StartupPullRequest(6109), target.PullRequest);
+        Assert.Equal([Full("/work/src/a.cs")], Paths(target));
+        Assert.False(target.Walkthrough);
+    }
+
+    [Fact]
+    public void Pr_takes_a_pull_requests_url_and_keeps_the_repo_it_names()
+    {
+        var target = Resolve("--pr", "https://github.com/getsentry/sentry-dotnet/pull/6109/files");
+
+        Assert.Equal(new StartupPullRequest(6109, new("github.com", "getsentry", "sentry-dotnet")), target.PullRequest);
+    }
+
+    [Theory]
+    [InlineData("--pr", "abc")]
+    [InlineData("--pr", "0")]
+    [InlineData("--pr", "https://github.com/getsentry/sentry-dotnet/issues/6109")]
+    [InlineData("--pr")]
+    public void Pr_without_a_number_or_url_is_an_error_and_opens_nothing(params string[] args)
+    {
+        var target = Resolve(args);
+
+        Assert.StartsWith("tuicode: --pr takes a pull request number or URL", target.Error);
+        Assert.Null(target.PullRequest);
+    }
+
+    [Fact]
+    public void Walkthrough_asks_for_the_walkthrough_once_the_folder_is_open()
+    {
+        var target = Resolve("--pr", "6109", "--walkthrough");
+
+        Assert.True(target.Walkthrough);
+        Assert.Equal(Full("/work"), target.Workspace!.FullName);
+    }
+
     private static IEnumerable<string> Paths(StartupTarget target) =>
         target.Files.Select(file => file.File.FullName);
 

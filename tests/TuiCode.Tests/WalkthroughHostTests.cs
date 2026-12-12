@@ -3,6 +3,7 @@ using TuiCode.Editor;
 using TuiCode.Explorer;
 using TuiCode.Workbench;
 using TuiCode.Workbench.Assistant;
+using TuiCode.Workbench.Configuration;
 using TuiCode.Workbench.Parts;
 using TuiCode.Workbench.Review;
 using TuiCode.Workbench.Services;
@@ -515,6 +516,35 @@ public class WalkthroughHostTests : StaticConfigurationTest
         Assert.True(review.StopsHaveFocus);
         Assert.Equal(1, review.SelectedStop);
         Assert.Equal(1, tab!.Stop);
+    }
+
+    [Fact]
+    public async Task Walkthrough_on_the_command_line_opens_the_branchs_walkthrough()
+    {
+        WriteWalkthrough();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out _);
+
+        host.OpenWhenRunning(new StartupTarget(_fs.DirectoryInfo.New("/work"), [], Walkthrough: true));
+        await HostSteps.Run(host, () => workbench.Editor.Group.ActiveWalkthroughTab is { IsFocused: true });
+
+        Assert.True(workbench.Sidebar.Review.InWalkthrough);
+    }
+
+    [Fact]
+    public async Task Pr_and_walkthrough_on_the_command_line_check_the_pull_request_out_and_open_its_walkthrough()
+    {
+        WriteWalkthrough();
+        _fs.AddFile("/pr-6109/a.txt", new MockFileData(_fs.File.ReadAllText("/work/a.txt")));
+        _gitHub.OpenPullRequests = [new GitHubPullRequestSummary(6109, "Walk", "octocat", "feature")];
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out _);
+
+        host.OpenWhenRunning(new StartupTarget(_fs.DirectoryInfo.New("/work"), [], PullRequest: new StartupPullRequest(6109), Walkthrough: true));
+        await HostSteps.Run(host, () => workbench.Editor.Group.ActiveWalkthroughTab is { IsFocused: true });
+
+        Assert.Equal(_fs.Path.GetFullPath("/pr-6109"), workbench.Sidebar.Explorer.Root?.FullName);
+        Assert.Equal([(_fs.Path.GetFullPath("/pr-6109"), 6109)], _gitHub.Checkouts);
     }
 
     [Fact]
