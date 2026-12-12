@@ -205,7 +205,8 @@ public sealed class Workbench : Window
     private void ShowActiveFile(EditorTab? tab)
     {
         StatusBar.SetResting((tab is { ReadOnly: true } ? Decompiled?.At(tab.File.FullName)?.Origin : null)
-            ?? tab?.File.FullName ?? Editor.Group.ActiveDiffTab?.Title ?? Editor.Group.ActiveDocumentTab?.Title);
+            ?? tab?.File.FullName ?? Editor.Group.ActiveDiffTab?.Title ?? Editor.Group.ActiveDocumentTab?.Title
+            ?? Editor.Group.ActiveWalkthroughTab?.Title);
         ShowLanguage(tab);
         ShowLanguageTrouble(tab);
         StatusBar.SetWrap(tab is { WordWrap: true });
@@ -257,7 +258,7 @@ public sealed class Workbench : Window
         ShowConflicts(tab);
         StatusBar.SetDiffStatus(Editor.Group.ActiveDiffTab is { IsFocused: true } diff
             ? string.Join("  •  ", new[] { BranchReview.SpotLabel(diff.Review, Sidebar.Review.Review), diff.History?.Label, diff.LineCounts, diff.ChangeStatus }.Where(part => !string.IsNullOrEmpty(part)))
-            : null);
+            : Editor.Group.ActiveWalkthroughTab is { IsFocused: true } walkthrough ? walkthrough.Status : null);
     }
 
     private (EditorTab? Tab, int Count) _conflicts;

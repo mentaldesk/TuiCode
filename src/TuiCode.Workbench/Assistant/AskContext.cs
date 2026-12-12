@@ -7,7 +7,11 @@ public sealed record AskContext(string Path, string RelativePath, int First, int
     public const int CursorWindow = 40;
 
     /// <summary><c>lines 41–58 of src/X.cs</c>, 1-based.</summary>
-    public string Label => First == Last ? $"line {First + 1} of {RelativePath}" : $"lines {First + 1}–{Last + 1} of {RelativePath}";
+    public string Label
+    {
+        get => field ?? (First == Last ? $"line {First + 1} of {RelativePath}" : $"lines {First + 1}–{Last + 1} of {RelativePath}");
+        init;
+    }
 
     public string Text => string.Join('\n', Lines);
 
@@ -17,7 +21,11 @@ public sealed record AskContext(string Path, string RelativePath, int First, int
     public override int GetHashCode() => HashCode.Combine(Path, First, Last);
 
     /// <summary>The file's URI with the lines as a fragment, which the chat reads back when a conversation is reloaded.</summary>
-    public string Uri => $"{Languages.LspLocations.ToUri(Path)}#L{First + 1}-{Last + 1}";
+    public string Uri
+    {
+        get => field ?? $"{Languages.LspLocations.ToUri(Path)}#L{First + 1}-{Last + 1}";
+        init;
+    }
 
     public static AskContext Of(string path, string? root, IReadOnlyList<string> lines, (int First, int Last)? selected, int cursorRow)
     {

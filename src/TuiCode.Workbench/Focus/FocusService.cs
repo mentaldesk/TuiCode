@@ -6,7 +6,7 @@ namespace TuiCode.Workbench.Focus;
 /// Where the next key goes. <see cref="Tabs"/> is a mode over the focused editor, not a Terminal.Gui focus state,
 /// and <see cref="FindBar"/> is the find bar over the active file — the sidebar's find pane is <see cref="Find"/>.
 /// </summary>
-public enum FocusRegion { Editor, Diff, Explorer, Find, FindBar, Usages, Review, Assistant, History, Tabs }
+public enum FocusRegion { Editor, Diff, Explorer, Find, FindBar, Usages, Review, Assistant, History, Tabs, Walkthrough }
 
 /// <summary>
 /// The single source of truth for the focused region (#227). Every focus move the workbench makes goes
@@ -68,7 +68,8 @@ public sealed class FocusService(Func<object?> focusedView)
     {
         FocusRegion.Explorer => CommandScope.Explorer,
         FocusRegion.Find => CommandScope.Find,
-        FocusRegion.Diff => CommandScope.Diff,
+        // A walkthrough is read like a diff (#719), so the diff's keys reach it.
+        FocusRegion.Diff or FocusRegion.Walkthrough => CommandScope.Diff,
         FocusRegion.Review => CommandScope.Review,
         FocusRegion.Assistant => CommandScope.Assistant,
         FocusRegion.Usages => CommandScope.Usages,
@@ -89,6 +90,7 @@ public sealed class FocusService(Func<object?> focusedView)
         FocusRegion.Review => "Review",
         FocusRegion.Assistant => "AI assistance",
         FocusRegion.History => "History",
+        FocusRegion.Walkthrough => "Walkthrough",
         _ => "Tabs",
     };
 

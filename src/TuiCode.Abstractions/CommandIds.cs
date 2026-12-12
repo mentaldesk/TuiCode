@@ -157,6 +157,14 @@ public static class CommandIds
     public const string RefreshExplorer = "explorer.action.refresh";
 
     public const string ToggleViewed = "review.action.toggleViewed";
+    public const string GoToWalkthrough = "review.action.goToWalkthrough";
+    public const string CloseWalkthrough = "review.action.closeWalkthrough";
+    public const string NextStop = "review.action.nextStop";
+    public const string PreviousStop = "review.action.previousStop";
+    public const string RewriteWalkthrough = "review.action.rewriteWalkthrough";
+    public const string StopWritingWalkthrough = "review.action.stopWritingWalkthrough";
+    public const string ScrollWalkthroughUp = "review.action.scrollWalkthroughUp";
+    public const string ScrollWalkthroughDown = "review.action.scrollWalkthroughDown";
 
     public const string MoveLinesUp = "editor.action.moveLinesUp";
     public const string MoveLinesDown = "editor.action.moveLinesDown";
