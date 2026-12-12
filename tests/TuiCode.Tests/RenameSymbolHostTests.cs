@@ -97,6 +97,27 @@ public class RenameSymbolHostTests : StaticConfigurationTest
     }
 
     [Fact]
+    public async Task Renaming_a_name_with_underscores_shows_every_one_in_the_status_bar()
+    {
+        Add("/work/Foo.cs", "class Foo\n{\n    private int _bar;\n}\n");
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench);
+        var row = "";
+
+        await HostSteps.Run(host,
+            () => OpenFile(workbench, "Foo.cs"),
+            () => Ready(workbench),
+            () => { workbench.Editor.Group.ActiveTab!.MoveCursor(2, 20); Rs(host); },
+            () => Dialog(workbench) is not null,
+            () => Submit(host, workbench, "_count"),
+            () => workbench.StatusBar.Message.StartsWith("Renamed", StringComparison.Ordinal),
+            () => { },
+            () => { row = StatusBarUnderscoreHostTests.StatusRow(host, workbench); });
+
+        Assert.Contains("Renamed _bar to _count", row);
+    }
+
+    [Fact]
     public async Task With_every_file_open_Ctrl_Enter_renames_in_the_tabs_unsaved_and_Ctrl_Z_takes_a_tab_back()
     {
         using var workbench = BuildWorkbench();
