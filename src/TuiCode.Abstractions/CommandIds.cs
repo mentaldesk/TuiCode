@@ -162,6 +162,8 @@ public static class CommandIds
     public const string PreviousStop = "review.action.previousStop";
     public const string RewriteWalkthrough = "review.action.rewriteWalkthrough";
     public const string StopWritingWalkthrough = "review.action.stopWritingWalkthrough";
+    public const string ScrollWalkthroughUp = "review.action.scrollWalkthroughUp";
+    public const string ScrollWalkthroughDown = "review.action.scrollWalkthroughDown";
 
     public const string MoveLinesUp = "editor.action.moveLinesUp";
     public const string MoveLinesDown = "editor.action.moveLinesDown";
