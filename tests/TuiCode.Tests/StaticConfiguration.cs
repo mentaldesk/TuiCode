@@ -1,3 +1,4 @@
+using Microsoft.Diagnostics.NETCore.Client;
 using Terminal.Gui.Configuration;
 
 namespace TuiCode.Tests;
@@ -30,7 +31,10 @@ public abstract class StaticConfigurationTest : IDisposable
     // and name the fix instead of failing intermittently somewhere in TG's renderer.
     private static int _live;
 
+    private static readonly TimeSpan HangLimit = TimeSpan.FromMinutes(2);
+
     private readonly string _theme;
+    private readonly Timer _watchdog;
 
     protected StaticConfigurationTest()
     {
@@ -42,6 +46,16 @@ public abstract class StaticConfigurationTest : IDisposable
                 "still matches. See issue #77.");
 
         _theme = ThemeManager.Theme;
+        var test = TestContext.Current.Test?.TestDisplayName ?? GetType().Name;
+        _watchdog = new Timer(_ => FailHung(test), null, HangLimit, System.Threading.Timeout.InfiniteTimeSpan);
+    }
+
+    // A hung test would hold the serialised collection until CI cancels the job (#724).
+    private static void FailHung(string test)
+    {
+        var dump = Path.Combine(AppContext.BaseDirectory, $"{Environment.ProcessId}_hang.dmp");
+        new DiagnosticsClient(Environment.ProcessId).WriteDump(DumpType.WithHeap, dump);
+        Environment.FailFast($"{test} ran past {HangLimit.TotalMinutes} minutes; dump written to {dump}");
     }
 
     /// <summary>Registers the bundled themes, and only those, until disposed.</summary>
@@ -64,6 +78,7 @@ public abstract class StaticConfigurationTest : IDisposable
 
     public virtual void Dispose()
     {
+        _watchdog.Dispose();
         ThemeManager.Theme = _theme;
         Interlocked.Decrement(ref _live);
         GC.SuppressFinalize(this);
