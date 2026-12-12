@@ -28,6 +28,10 @@ public static class UsageCli
           --help, -h                 Show this help and exit
           --version                  Show the version and exit
           --driver <name>            Terminal driver: windows | dotnet | ansi
+          --pr <number|url>          Check a pull request out in its own
+                                     worktree and review it there
+          --walkthrough              Open the branch's walkthrough, or have
+                                     AI assistance write one
 
         Terminal integration (<id> defaults to the terminal you're in):
           --list-terminal-integrations

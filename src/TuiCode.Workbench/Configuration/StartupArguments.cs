@@ -1,9 +1,14 @@
+using System.Globalization;
 using TuiCode.Abstractions;
+using TuiCode.Workbench.Git;
 
 namespace TuiCode.Workbench.Configuration;
 
 /// <summary>A file the command line named, and where in it the cursor goes (#265).</summary>
 public sealed record StartupFile(IFileInfo File, FilePosition? Position = null);
+
+/// <summary>The pull request <c>--pr</c> named; a URL also names the repo it's in.</summary>
+public sealed record StartupPullRequest(int Number, GitHubRepo? Repo = null);
 
 /// <summary>What the command line asks the workbench to open (#263).</summary>
 /// <param name="Workspace">The folder the explorer roots at; the current directory when nothing else applies, and null when a file outside it opens on its own (#451).</param>
@@ -11,12 +16,16 @@ public sealed record StartupFile(IFileInfo File, FilePosition? Position = null);
 /// <param name="Error">A message to print to stderr instead of booting, or null.</param>
 /// <param name="Declined">A path wasn't there and the user said not to create it: exit quietly, don't boot.</param>
 /// <param name="RememberTabs">Whether the workspace's remembered tabs come back and what's open is remembered (#475).</param>
+/// <param name="PullRequest">The pull request to check out and review, as <c>opr</c> does, or null.</param>
+/// <param name="Walkthrough">Whether to open the branch's walkthrough, as <c>gw</c> does, once anything else has opened.</param>
 public sealed record StartupTarget(
     IDirectoryInfo? Workspace,
     IReadOnlyList<StartupFile> Files,
     string? Error = null,
     bool Declined = false,
-    bool RememberTabs = true);
+    bool RememberTabs = true,
+    StartupPullRequest? PullRequest = null,
+    bool Walkthrough = false);
 
 /// <summary>Asked before <c>tuicode &lt;path&gt;</c> creates a path that isn't there (#263).</summary>
 public delegate bool ConfirmCreate(string fullPath, bool directory);
@@ -37,7 +46,7 @@ public delegate bool ConfirmCreate(string fullPath, bool directory);
 /// Nothing opens unless every path resolves: each is asked about and created before any becomes a tab, so a
 /// list with one bad path in it leaves you at the shell rather than in a half-opened session. The same path
 /// twice is one path: it opens one tab, and you're only asked once about creating it.
-/// Flags are never paths. <c>--driver</c> takes a value, so the argument after it is skipped with
+/// Flags are never paths. <c>--driver</c> and <c>--pr</c> take a value, so the argument after each is skipped with
 /// it; anything else starting with <c>--</c> belongs to another parser (<see cref="DriverSelection"/>,
 /// <c>TerminalIntegrationCli</c>, <c>--smoke</c>) and is passed over.
 /// </remarks>
@@ -45,8 +54,13 @@ public static class StartupArguments
 {
     private const string ProgramName = "tuicode";
 
-    // The only flag whose value is a separate argument, and so could be mistaken for a path.
-    private const string ValueFlag = "--driver";
+    public const string PullRequestFlag = "--pr";
+    public const string WalkthroughFlag = "--walkthrough";
+
+    public static IReadOnlyList<string> Flags { get; } = [PullRequestFlag, WalkthroughFlag];
+
+    // The flags whose value is a separate argument, and so could be mistaken for a path.
+    private static readonly string[] ValueFlags = ["--driver", PullRequestFlag];
 
     public static StartupTarget Resolve(
         IReadOnlyList<string> args,
@@ -59,6 +73,49 @@ public static class StartupArguments
         ArgumentNullException.ThrowIfNull(currentDirectory);
         ArgumentNullException.ThrowIfNull(confirmCreate);
 
+        StartupPullRequest? pullRequest = null;
+        if (Value(args, PullRequestFlag) is var (given, value) && given)
+        {
+            pullRequest = ParsePullRequest(value);
+            if (pullRequest is null)
+                return new StartupTarget(null, [], $"{ProgramName}: {PullRequestFlag} takes a pull request number or URL" + (value is null ? "" : $", not {value}"));
+        }
+
+        var target = OpenPaths(args, fileSystem, currentDirectory, confirmCreate);
+        return target.Error is null && !target.Declined
+            ? target with { PullRequest = pullRequest, Walkthrough = args.Contains(WalkthroughFlag) }
+            : target;
+    }
+
+    /// <summary><c>6109</c>, <c>#6109</c>, or the pull request's URL, <c>https://github.com/owner/repo/pull/6109</c>; null for anything else.</summary>
+    public static StartupPullRequest? ParsePullRequest(string? value)
+    {
+        if (value is null) return null;
+        if (int.TryParse(value.Trim().TrimStart('#'), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+            return number > 0 ? new StartupPullRequest(number) : null;
+        if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http")) return null;
+        return uri.AbsolutePath.Trim('/').Split('/') is [{ Length: > 0 } owner, { Length: > 0 } name, "pull", var digits, ..]
+            && int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out number) && number > 0
+            ? new StartupPullRequest(number, new GitHubRepo(uri.Host.ToLowerInvariant(), owner, name))
+            : null;
+    }
+
+    private static (bool Given, string? Value) Value(IReadOnlyList<string> args, string flag)
+    {
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (args[i] == flag) return (true, i + 1 < args.Count ? args[i + 1] : null);
+            if (args[i].StartsWith(flag + "=", StringComparison.Ordinal)) return (true, args[i][(flag.Length + 1)..]);
+        }
+        return (false, null);
+    }
+
+    private static StartupTarget OpenPaths(
+        IReadOnlyList<string> args,
+        IFileSystem fileSystem,
+        string currentDirectory,
+        ConfirmCreate confirmCreate)
+    {
         var workspace = fileSystem.DirectoryInfo.New(currentDirectory);
         var paths = Paths(args);
         if (paths.Count == 0) return new StartupTarget(workspace, []);
@@ -90,7 +147,7 @@ public static class StartupArguments
         {
             var arg = args[i];
             if (!arg.StartsWith("--", StringComparison.Ordinal)) paths.Add(arg.Trim());
-            else if (arg == ValueFlag) i++;
+            else if (ValueFlags.Contains(arg)) i++;
         }
         return paths;
     }
