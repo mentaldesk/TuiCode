@@ -92,9 +92,15 @@ public enum GitHubViewedState
 
 /// <summary>
 /// A line comment drafted on a PR (#188) and not yet posted: <c>Line</c> is the line on the head side,
-/// as GitHub numbers it, and <c>Path</c> is repo-relative.
+/// as GitHub numbers it, <c>StartLine</c> the first of a range of lines ending there, and <c>Path</c> is repo-relative.
 /// </summary>
-public sealed record DraftComment(string Path, int Line, string Body);
+public sealed record DraftComment(string Path, int Line, string Body, int? StartLine = null)
+{
+    /// <summary>The line, or the range of lines, as <c>40</c> or <c>40–52</c>.</summary>
+    public string Lines => Range(StartLine, Line);
+
+    public static string Range(int? first, int last) => first is { } start && start < last ? $"{start}–{last}" : $"{last}";
+}
 
 /// <summary>A PR as the Overview tab reads it (#185): what it says it does, then what's been said about it.</summary>
 public sealed record GitHubConversation(

@@ -326,7 +326,12 @@ public sealed partial class WorkbenchHost : IDisposable
         _workbench.Sidebar.Review.FileActivated += (_, e) => OpenReviewDiff(e.Review, e.Change);
         _workbench.Sidebar.Review.PullRequestActivated += (_, review) => OpenOverview(review);
         _workbench.Sidebar.Review.OutdatedThreadsActivated += (_, e) => OpenOutdatedThreads(e.Review, e.Node);
-        _workbench.Sidebar.Review.ThreadsLoaded += (_, review) => ShowCommentsInOpenDiffs(review);
+        _workbench.Sidebar.Review.ThreadsLoaded += (_, review) =>
+        {
+            ShowCommentsInOpenDiffs(review);
+            if (_walk is { } walk && OpenWalkthroughTab is { } tab) ShowStopMarks(walk, tab);
+            ShowWalkthroughComments();
+        };
         // The review pane rebuilds on a save, a sidebar switch and each stage of its background load, which
         // can take Terminal.Gui's focus with it; nobody asked it to, so the keys go back (#228).
         _workbench.Sidebar.Review.Refreshed += (_, _) => SettleFocusAfterRedraw();
@@ -375,7 +380,7 @@ public sealed partial class WorkbenchHost : IDisposable
         _focus.Register(FocusRegion.Diff, () => Take(editor.Group.ActiveDiffTab),
             focused => editor.GroupOf(focused as View)?.ActiveDiffTab is { } diff && Owns(diff, focused) && !OnFindBar(focused));
         _focus.Register(FocusRegion.Walkthrough, () => Take(editor.Group.ActiveWalkthroughTab),
-            focused => editor.GroupOf(focused as View)?.ActiveWalkthroughTab is { } walkthrough && Owns(walkthrough, focused));
+            focused => editor.GroupOf(focused as View)?.ActiveWalkthroughTab is { } walkthrough && Owns(walkthrough, focused) && !OnFindBar(focused));
         _focus.Register(FocusRegion.Editor, () => Take(editor.Group.Value, editor.Group.FocusActive),
             focused => editor.GroupOf(focused as View) is { ActiveDiffTab: null, ActiveWalkthroughTab: null } group
                 && !OnTabStrip(group, focused) && !OnFindBar(focused));
@@ -725,8 +730,7 @@ public sealed partial class WorkbenchHost : IDisposable
         _commands.Register(CommandIds.OpenWorktree, "Open worktree", () => AskBeforeSwitchingFolder(OpenWorktree));
         _commands.Register(CommandIds.PullRequestOverview, "PR overview", ShowPullRequestOverview, CommandScope.Global, Reviewing);
         _commands.Register(CommandIds.SubmitReview, "Submit review", SubmitReview, CommandScope.Global, Reviewing);
-        _commands.Register(CommandIds.CreateComment, "Create comment", CreateComment, CommandScope.Diff,
-            () => Reviewing() && _focus.Region != FocusRegion.Walkthrough);
+        _commands.Register(CommandIds.CreateComment, "Create comment", CreateComment, CommandScope.Diff, Reviewing);
         // Global so that it reaches both the Review tab and a review diff (#398); disabled everywhere else, so Space still types.
         _commands.Register(CommandIds.ToggleViewed, "Mark viewed or not", ToggleViewed, CommandScope.Global, CanToggleViewed,
             () => StopToMark() is { } stop ? StopIsReviewed(stop) ? "Mark stop not reviewed" : "Mark stop reviewed"
@@ -816,6 +820,10 @@ public sealed partial class WorkbenchHost : IDisposable
         _commands.Register(CommandIds.ScrollDiffRight, "Scroll diff right", () => ScrollDiff(1), CommandScope.Diff);
         _commands.Register(CommandIds.ScrollDiffPageLeft, "Scroll diff a page left", () => ScrollDiff(-1, page: true), CommandScope.Diff);
         _commands.Register(CommandIds.ScrollDiffPageRight, "Scroll diff a page right", () => ScrollDiff(1, page: true), CommandScope.Diff);
+        _commands.Register(CommandIds.SelectLineUp, "Select line up", () => ExtendLineSelection(-1), CommandScope.Diff);
+        _commands.Register(CommandIds.SelectLineDown, "Select line down", () => ExtendLineSelection(1), CommandScope.Diff);
+        _commands.Register(CommandIds.CopyLines, "Copy lines", CopyLines, CommandScope.Diff);
+        _commands.Register(CommandIds.ClearLineSelection, "Clear line selection", ClearLineSelection, CommandScope.Diff, HasLineSelection);
         _commands.Register(CommandIds.CompareToRevision, "Compare to revision", CompareToRevision,
             CommandScope.Editor, () => GitRepository.Contains(Group.ActiveTab?.File.Directory));
         _commands.Register(CommandIds.CompareToOtherFile, "Compare to other file", CompareToOtherFile, CommandScope.Editor, FileOpen);
@@ -1037,6 +1045,7 @@ public sealed partial class WorkbenchHost : IDisposable
             .. KeyRowOf(CommandIds.GoToChangeLine, "Go to this line"),
             .. PairRow(CommandIds.ScrollDiffLeft, CommandIds.ScrollDiffRight, "Scroll sideways"),
             .. PairRow(CommandIds.ScrollDiffPageLeft, CommandIds.ScrollDiffPageRight, "Page sideways"),
+            .. SelectionHelp(),
             .. GroupHelp(),
         ];
         return rows.Length == 0 ? null : HelpSheet.Place("Diff", rows);
@@ -1044,6 +1053,14 @@ public sealed partial class WorkbenchHost : IDisposable
         IEnumerable<KeyRow> PairRow(string backId, string forwardId, string description) =>
             KeyPair(backId, forwardId) is { } keys ? [new KeyRow(keys, description)] : [];
     }
+
+    /// <summary>The keys that select lines in a diff or the walkthrough, and act on them.</summary>
+    private IEnumerable<KeyRow> SelectionHelp() =>
+    [
+        .. KeyPair(CommandIds.SelectLineUp, CommandIds.SelectLineDown) is { } keys ? [new KeyRow(keys, "Select lines, as dragging does")] : Array.Empty<KeyRow>(),
+        .. KeyRowOf(CommandIds.CopyLines, "Copy the selected lines, or this row"),
+        .. KeyRowOf(CommandIds.ClearLineSelection, "Clear the selection"),
+    ];
 
     /// <summary><c>Shift+← →</c>: both keys, sharing their modifiers when they have the same ones.</summary>
     private string? KeyPair(string backId, string forwardId)
@@ -1199,6 +1216,10 @@ public sealed partial class WorkbenchHost : IDisposable
         keybindings.Bind("CursorRight", CommandIds.ScrollDiffRight);
         keybindings.Bind("Shift+CursorLeft", CommandIds.ScrollDiffPageLeft);
         keybindings.Bind("Shift+CursorRight", CommandIds.ScrollDiffPageRight);
+        keybindings.Bind("Shift+CursorUp", CommandIds.SelectLineUp);
+        keybindings.Bind("Shift+CursorDown", CommandIds.SelectLineDown);
+        keybindings.Bind("Ctrl+C", CommandIds.CopyLines);
+        keybindings.Bind("Esc", CommandIds.ClearLineSelection);
 
         keybindings.Bind("Enter", CommandIds.SearchFocusResults);
         keybindings.Bind("CursorDown", CommandIds.SearchFocusResults);
@@ -1324,14 +1345,14 @@ public sealed partial class WorkbenchHost : IDisposable
     private void OpenFind(bool replace)
     {
         var group = _workbench.Editor.Group;
-        if (group.ActiveTab is null && (replace || group.ActiveDiffTab is null))
+        if (group.ActiveTab is null && (replace || group is { ActiveDiffTab: null, ActiveWalkthroughTab: null }))
         {
             if (group.Value is null)
             {
                 OpenFindPane(replace);
                 return;
             }
-            var what = group.ActiveDiffTab is null ? "a document" : "a diff";
+            var what = group.ActiveWalkthroughTab is not null ? "the walkthrough" : group.ActiveDiffTab is null ? "a document" : "a diff";
             _workbench.StatusBar.ShowMessage(replace
                 ? $"Nothing to replace in {what} — Ctrl+H needs a file tab"
                 : $"Nothing to find in {what} — Ctrl+F needs a file tab");
@@ -3264,7 +3285,8 @@ public sealed partial class WorkbenchHost : IDisposable
     {
         if (_workbench.Editor.Group.ActiveWalkthroughTab is { } walkthrough)
         {
-            if (walkthrough.Activate() is { } target) OpenWalkthroughLine(target);
+            if (walkthrough.CurrentDraft is { } walkthroughDraft) OpenWalkthroughComment(walkthroughDraft.Path, walkthroughDraft.Line, walkthroughDraft);
+            else if (walkthrough.Activate() is { } target) OpenWalkthroughLine(target);
             return;
         }
         if (_workbench.Editor.Group.ActiveDiffTab is not { } diff) return;
@@ -3602,6 +3624,32 @@ public sealed partial class WorkbenchHost : IDisposable
     {
         _workbench.Editor.Group.ActiveDiffTab?.ScrollSideways(direction, page);
         _workbench.Editor.Group.ActiveWalkthroughTab?.ScrollSideways(direction, page);
+    }
+
+    private void ExtendLineSelection(int direction)
+    {
+        _workbench.Editor.Group.ActiveDiffTab?.ExtendSelection(direction);
+        _workbench.Editor.Group.ActiveWalkthroughTab?.ExtendSelection(direction);
+    }
+
+    private void CopyLines()
+    {
+        var text = _workbench.Editor.Group.ActiveDiffTab?.SelectedText ?? _workbench.Editor.Group.ActiveWalkthroughTab?.SelectedText;
+        if (string.IsNullOrEmpty(text))
+        {
+            _workbench.StatusBar.ShowMessage("Nothing to copy on this row");
+            return;
+        }
+        _workbench.ShowCopy(CopyToClipboard(text));
+    }
+
+    private bool HasLineSelection() =>
+        _workbench.Editor.Group.ActiveDiffTab?.Selection is not null || _workbench.Editor.Group.ActiveWalkthroughTab?.Selection is not null;
+
+    private void ClearLineSelection()
+    {
+        _workbench.Editor.Group.ActiveDiffTab?.ClearSelection();
+        _workbench.Editor.Group.ActiveWalkthroughTab?.ClearSelection();
     }
 
     private void MoveToChange(int direction)
@@ -4206,16 +4254,18 @@ public sealed partial class WorkbenchHost : IDisposable
         }
     }
 
-    /// <summary>
-    /// Toggle viewed on a folder (#399): marks every file under it viewed, or unmarks them all when they already are.
-    /// If GitHub refuses any, the tab reloads to show what it holds.
-    /// </summary>
+    /// <summary>Toggle viewed on a folder (#399): marks every file under it viewed, or unmarks them all when they already are.</summary>
     private void ToggleFolderViewed(BranchReview review, string folder)
     {
-        var tab = _workbench.Sidebar.Review;
         var paths = review.FilesUnder(folder);
         var viewed = !paths.All(review.IsViewed);
-        var targets = viewed ? [.. paths.Where(p => !review.IsViewed(p))] : paths;
+        SetFilesViewed(review, viewed ? [.. paths.Where(p => !review.IsViewed(p))] : paths, viewed);
+    }
+
+    /// <summary>Marks <paramref name="targets"/> viewed or not, four at a time on GitHub; if it refuses any, the tab reloads to show what it holds.</summary>
+    private void SetFilesViewed(BranchReview review, IReadOnlyList<string> targets, bool viewed)
+    {
+        var tab = _workbench.Sidebar.Review;
         if (review.PullRequest is not { } pullRequest)
         {
             tab.LocalViewed?.Set(review, targets, viewed);
@@ -4279,6 +4329,11 @@ public sealed partial class WorkbenchHost : IDisposable
     private void CreateComment()
     {
         if (_activeComment is not null) return;
+        if (_focus.Region == FocusRegion.Walkthrough && OpenWalkthroughTab is { } walkthrough)
+        {
+            CommentFromWalkthrough(walkthrough);
+            return;
+        }
         var tab = _workbench.Sidebar.Review;
         if (tab.ListHasFocus && tab.SelectedThread is { } outdated)
         {
@@ -4297,7 +4352,24 @@ public sealed partial class WorkbenchHost : IDisposable
             _workbench.StatusBar.ShowMessage("Open a file from the Review tab to comment");
             return;
         }
-        if (diff.CurrentHeadLine is not { } line)
+        int? first = null;
+        int line;
+        if (diff.Selection is not null)
+        {
+            if (diff.SelectedHeadLines is not { } lines)
+            {
+                _workbench.StatusBar.ShowMessage("Comment on a line on the right");
+                return;
+            }
+            if (!diff.SelectionInOneHunk)
+            {
+                _workbench.StatusBar.ShowMessage(OneHunk);
+                return;
+            }
+            (first, line) = (lines.First, lines.Last);
+        }
+        else if (diff.CurrentHeadLine is { } at) line = at;
+        else
         {
             _workbench.StatusBar.ShowMessage("Comment on a line on the right");
             return;
@@ -4320,9 +4392,11 @@ public sealed partial class WorkbenchHost : IDisposable
                 return;
             }
             OpenDrafts(review);
-            OpenComment(diff, path, line, null);
+            OpenComment(diff, path, line, null, first);
         });
     }
+
+    private const string OneHunk = "Select lines of one change: GitHub takes a comment on a change and the 3 lines either side";
 
     /// <summary>
     /// Replies to <paramref name="thread"/> (#189). GitHub can't hold a reply in a pending review, so it's
@@ -4366,6 +4440,7 @@ public sealed partial class WorkbenchHost : IDisposable
     {
         var updated = thread with { Comments = [.. thread.Comments, reply] };
         foreach (var diff in _workbench.Editor.Groups.DiffTabs) diff.ReplaceThread(thread, updated);
+        OpenWalkthroughTab?.ReplaceThread(thread, updated);
         _workbench.Sidebar.Review.ReplaceThread(thread, updated);
     }
 
@@ -4373,14 +4448,15 @@ public sealed partial class WorkbenchHost : IDisposable
     private static bool MatchesHead(string? content, DiffTab diff) =>
         content is { } text && diff.Source is { } source && DiffTab.SplitLines(text).SequenceEqual(source.Lines);
 
-    private void OpenComment(DiffTab diff, string path, int line, DraftComment? draft)
+    private void OpenComment(DiffTab diff, string path, int line, DraftComment? draft, int? first = null)
     {
         if (_activeComment is not null) return;
-        var view = new CommentView(path, line, draft);
+        var view = new CommentView(path, line, draft, firstLine: first);
         view.Added += (_, body) =>
         {
-            if (draft is null) Drafts.Add(path, line, body);
+            if (draft is null) Drafts.Add(path, line, body, first);
             else Drafts.Replace(draft, body);
+            diff.ClearSelection();
             view.Finish();
             ShowDrafts(diff, path);
         };
@@ -4401,6 +4477,7 @@ public sealed partial class WorkbenchHost : IDisposable
         foreach (var diff in _workbench.Editor.Groups.DiffTabs)
             if (diff.Drafts.Count > 0)
                 diff.ShowDrafts([]);
+        ShowWalkthroughComments();
         _workbench.Sidebar.Review.ShowDraftReview(Drafts.Line);
     }
 

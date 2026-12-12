@@ -106,6 +106,24 @@ public sealed class AlignedDiff
         return _rightCount;
     }
 
+    /// <summary>Whether rows <paramref name="first"/> to <paramref name="last"/> fall in one hunk as git prints the diff.</summary>
+    public bool InOneHunk(int first, int last, int context = 3)
+    {
+        var (start, end) = (-1, -1);
+        foreach (var block in ChangeBlocks.Select(Block))
+        {
+            var (from, to) = (Math.Max(0, block.FirstRow - context), Math.Min(Rows.Count - 1, block.LastRow + context));
+            if (start >= 0 && from > end + 1)
+            {
+                if (first >= start && last <= end) return true;
+                start = -1;
+            }
+            if (start < 0) start = from;
+            end = to;
+        }
+        return start >= 0 && first >= start && last <= end;
+    }
+
     /// <summary>The buffer line a row maps to: its right line, or for a gap on the right the next right line below it.</summary>
     public int BufferLine(int row)
     {

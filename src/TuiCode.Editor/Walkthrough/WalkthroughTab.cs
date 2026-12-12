@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MentalDesk.Tui;
 using System.Globalization;
 using Terminal.Gui.Text;
 using TuiCode.Abstractions;
@@ -9,6 +10,9 @@ namespace TuiCode.Editor;
 
 /// <summary>Where <c>Enter</c> on a walkthrough row goes: a 1-based line of a file in the branch.</summary>
 public readonly record struct WalkthroughTarget(string Path, int Line);
+
+/// <summary>A find match (#719): <see cref="Column"/> and <see cref="Length"/> are UTF-16 chars of the row's text.</summary>
+public readonly record struct WalkthroughMatch(int Stop, int Row, int Column, int Length);
 
 /// <summary>The lines of a file around the current row, 0-based and inclusive, in the side of it the walkthrough shows.</summary>
 public sealed record WalkthroughBlock(FileDiff File, int First, int Last)
@@ -29,11 +33,19 @@ public sealed class WalkthroughTab : FrameView
     private readonly Dictionary<string, (LineTokenCache? Before, LineTokenCache? After)> _tokens = new(StringComparer.Ordinal);
     private readonly Dictionary<int, (int Current, int Top)> _places = [];
     private readonly HashSet<int> _moreOpen = [];
+    private readonly HashSet<GitHubReviewThread> _expanded = [];
+    private IReadOnlyList<GitHubReviewThread> _threads = [];
+    private IReadOnlyList<DraftComment> _drafts = [];
+    private IReadOnlyList<WalkthroughMatch> _found = [];
+    private WalkthroughMatch? _currentMatch;
+    private View? _header;
     private IReadOnlyList<PageRow> _rows = [];
     private IReadOnlyList<int> _changes = [];
     private int _laidWidth = -1;
     private int _top;
     private int _current;
+    private (string Path, DiffLine Line)? _anchor;
+    private int? _pressed;
     private int _column;
     private bool _syncingScrollBar;
 
@@ -62,12 +74,12 @@ public sealed class WalkthroughTab : FrameView
         Padding!.GetOrCreateView().Add(_scrollBar);
         ViewportChanged += (_, _) => Relayout();
 
-        AddCommand(Command.Up, () => MoveTo(_current - 1));
-        AddCommand(Command.Down, () => MoveTo(_current + 1));
+        AddCommand(Command.Up, () => Go(_current - 1));
+        AddCommand(Command.Down, () => Go(_current + 1));
         AddCommand(Command.PageUp, () => Page(-1));
         AddCommand(Command.PageDown, () => Page(1));
-        AddCommand(Command.Start, () => MoveTo(0));
-        AddCommand(Command.End, () => MoveTo(int.MaxValue));
+        AddCommand(Command.Start, () => Go(0));
+        AddCommand(Command.End, () => Go(int.MaxValue));
         AddCommand(Command.ScrollUp, () => ScrollTo(_top - 1));
         AddCommand(Command.ScrollDown, () => ScrollTo(_top + 1));
         KeyBindings.Add(Key.CursorUp, Command.Up);
@@ -83,12 +95,217 @@ public sealed class WalkthroughTab : FrameView
 
     protected override bool OnMouseEvent(Mouse mouse)
     {
-        if (!mouse.Flags.HasFlag(MouseFlags.LeftButtonClicked) || mouse.Position is not { } point) return base.OnMouseEvent(mouse);
+        const MouseFlags buttons = MouseFlags.LeftButtonPressed | MouseFlags.LeftButtonReleased | MouseFlags.LeftButtonClicked;
+        var flags = mouse.Flags;
+        if ((flags & buttons) == 0 || mouse.Position is not { } point) return base.OnMouseEvent(mouse);
+        if (flags.HasFlag(MouseFlags.LeftButtonReleased))
+        {
+            _pressed = null;
+            App?.Mouse.UngrabMouse();
+            return true;
+        }
+
+        var dragging = flags.HasFlag(MouseFlags.LeftButtonPressed) && flags.HasFlag(MouseFlags.PositionReport);
+        if (dragging && point.Y < HeaderHeight) ScrollTo(_top - 1);
+        else if (dragging && point.Y >= Viewport.Height) ScrollTo(_top + 1);
+        if (!dragging && point.Y < HeaderHeight) return base.OnMouseEvent(mouse);
+        var row = Math.Min(_rows.Count - 1, _top + Math.Clamp(point.Y, HeaderHeight, Math.Max(HeaderHeight, Viewport.Height - 1)) - HeaderHeight);
+        if (row < 0) return true;
+
+        if (dragging)
+        {
+            if (_pressed is { } pressed) SelectTo(CodeRow(pressed), CodeRow(row));
+            return true;
+        }
+        if (flags.HasFlag(MouseFlags.LeftButtonPressed))
+        {
+            SetFocus();
+            if (!flags.HasFlag(MouseFlags.Shift) || !SelectTo(CodeRow(_current), CodeRow(row))) Go(row);
+            _pressed = row;
+            if (App is { } app && !app.Mouse.IsGrabbed(this)) app.Mouse.GrabMouse(this);
+            return true;
+        }
         SetFocus();
-        return MoveTo(_top + point.Y);
+        if (Selection is null) Go(row);
+        return true;
+    }
+
+    /// <summary>The code rows selected with <c>Shift+↑ ↓</c> or a drag, all in one run of one file's code; null while nothing is.</summary>
+    public (int First, int Last)? Selection
+    {
+        get
+        {
+            if (_anchor is not { } anchor) return null;
+            var from = IndexOf(r => r.Kind == PageRowKind.Code && r.File?.Path == anchor.Path && r.Line == anchor.Line);
+            var to = CodeRow(_current);
+            return from >= 0 && to >= 0 && SameRun(from, to) ? (Math.Min(from, to), Math.Max(from, to)) : null;
+        }
+    }
+
+    public void ClearSelection()
+    {
+        _anchor = null;
+        SetNeedsDraw();
+    }
+
+    /// <summary>Moves to the next code row up (-1) or down (1) in this run, selecting from where it was; off code it just moves.</summary>
+    public bool ExtendSelection(int direction)
+    {
+        var from = CodeRow(_current);
+        if (from < 0) return Go(_current + direction);
+        var to = from + direction;
+        while (to >= 0 && to < _rows.Count && _rows[to].Kind == PageRowKind.Comment) to += direction;
+        return to >= 0 && to < _rows.Count && SelectTo(from, to);
+    }
+
+    /// <summary>The file the selection is in.</summary>
+    public FileDiff? SelectedFile => Selection is { } s ? _rows[s.First].File : null;
+
+    /// <summary>The branch's 1-based lines the selection covers, first to last; null when it covers only removed lines.</summary>
+    public (int First, int Last)? SelectedNewLines =>
+        SelectedCode().Select(r => r.Line.New).OfType<int>().ToList() is { Count: > 0 } lines ? (lines.Min(), lines.Max()) : null;
+
+    /// <summary>The first flag on a selected line.</summary>
+    public WalkthroughFlag? SelectedFlag => SelectedCode().Select(r => r.Flag).FirstOrDefault(f => f is not null);
+
+    /// <summary>What <c>Ctrl+C</c> copies: the selected lines as the page shows them, or the current row's text.</summary>
+    public string SelectedText => Selection is null
+        ? Current is { } row ? TextOf(row) : string.Empty
+        : string.Join('\n', SelectedCode().Select(r => r.Line.Text));
+
+    private IEnumerable<PageRow> SelectedCode() => Selection is { } s
+        ? Enumerable.Range(s.First, s.Last - s.First + 1).Select(i => _rows[i]).Where(r => r.Kind == PageRowKind.Code)
+        : [];
+
+    private bool SelectTo(int from, int to)
+    {
+        if (from < 0 || to < 0 || !SameRun(from, to)) return false;
+        _anchor ??= (_rows[from].File!.Path, _rows[from].Line);
+        return MoveTo(to);
+    }
+
+    // The code row a row is, or the one a comment row sits under; -1 elsewhere.
+    private int CodeRow(int index)
+    {
+        while (index >= 0 && index < _rows.Count && _rows[index].Kind == PageRowKind.Comment) index--;
+        return index >= 0 && index < _rows.Count && _rows[index].Kind == PageRowKind.Code ? index : -1;
+    }
+
+    // Nothing but one file's code and its comments between the two rows.
+    private bool SameRun(int a, int b)
+    {
+        var file = _rows[a].File;
+        for (var i = Math.Min(a, b); i <= Math.Max(a, b); i++)
+            if (_rows[i] is not { Kind: PageRowKind.Code or PageRowKind.Comment } row || row.File != file) return false;
+        return true;
+    }
+
+    /// <summary>Raised when what find searches has changed: the walkthrough, its comments, a fold, or the width it's laid out at.</summary>
+    public event EventHandler? ContentChanged;
+
+    public IEnumerable<(int Stop, int Row, string Text)> SearchRows()
+    {
+        for (var stop = 0; stop <= Walkthrough.Stops.Count; stop++)
+        {
+            var rows = stop == Stop ? _rows : LayStop(stop, Math.Max(1, _laidWidth));
+            for (var i = 0; i < rows.Count; i++)
+                if (TextOf(rows[i]) is { Length: > 0 } text) yield return (stop, i, text);
+        }
+    }
+
+    public void SetHighlights(IReadOnlyList<WalkthroughMatch> matches)
+    {
+        _found = matches;
+        if (_currentMatch is { } current && !matches.Contains(current)) _currentMatch = null;
+        SetNeedsDraw();
+    }
+
+    /// <summary>Shows <paramref name="match"/>'s stop, moves to its row and scrolls it into view, sideways too on a code row.</summary>
+    public void ShowMatch(WalkthroughMatch match)
+    {
+        if (match.Stop != Stop) ShowStop(match.Stop, atTitle: true);
+        _currentMatch = match;
+        Go(match.Row);
+        if (match.Row < _top + 1 || match.Row >= _top + PageHeight - 1) ScrollTo(match.Row - 2);
+        if (_rows.ElementAtOrDefault(match.Row) is { Kind: PageRowKind.Code } row)
+        {
+            var start = Cells(row.Line.Text, match.Column);
+            var end = Cells(row.Line.Text, match.Column + match.Length);
+            if (start < _column || end > _column + CodeWidth) _column = Math.Clamp(start - 4, 0, MaxColumn);
+        }
+        SetNeedsDraw();
+    }
+
+    public void ClearCurrentMatch()
+    {
+        _currentMatch = null;
+        SetNeedsDraw();
+    }
+
+    public (int Stop, int Row) Origin => (Stop, _current);
+
+    /// <summary>Docks <paramref name="header"/> (the find bar) above the page; null removes it without disposing it.</summary>
+    public void SetHeader(View? header)
+    {
+        if (ReferenceEquals(_header, header)) return;
+        if (_header is not null) Remove(_header);
+        _header = header;
+        if (header is not null)
+        {
+            header.X = 0;
+            header.Y = 0;
+            header.Width = Dim.Fill();
+            Add(header);
+        }
+        SetNeedsLayout();
+        MoveTo(_current);
+    }
+
+    private int HeaderHeight => _header?.Height is DimAbsolute { Size: var height } ? height : 0;
+
+    private static string TextOf(PageRow row) => row.Kind switch
+    {
+        PageRowKind.Code => row.Line.Text,
+        PageRowKind.Gap or PageRowKind.Blank => string.Empty,
+        _ => string.Concat(row.Spans.Select(s => s.Text)),
+    };
+
+    // The cells before the first `chars` UTF-16 chars, with tabs to the next multiple of 4, as DrawText lays them out.
+    private static int Cells(string text, int chars)
+    {
+        var col = 0;
+        var read = 0;
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        while (read < chars && elements.MoveNext())
+        {
+            var grapheme = elements.GetTextElement();
+            col += grapheme == "\t" ? 4 - col % 4 : Math.Max(1, grapheme.GetColumns(false));
+            read += grapheme.Length;
+        }
+        return col;
     }
 
     public Walkthrough Walkthrough { get; private set; }
+
+    internal Times Times { get; set; } = new();
+
+    public DraftComment? CurrentDraft => Current?.Draft;
+
+    public GitHubReviewThread? CurrentThread => Current?.Thread;
+
+    public void ShowComments(IReadOnlyList<GitHubReviewThread> threads, IReadOnlyList<DraftComment> drafts)
+    {
+        _threads = threads;
+        _drafts = drafts;
+        _expanded.RemoveWhere(thread => !threads.Contains(thread));
+        Relayout(force: true, changed: true);
+    }
+
+    public void ReplaceThread(GitHubReviewThread thread, GitHubReviewThread updated)
+    {
+        if (_expanded.Remove(thread)) _expanded.Add(updated);
+        ShowComments([.. _threads.Select(t => t == thread ? updated : t)], _drafts);
+    }
 
     public IReadOnlyDictionary<string, FileDiff> Files { get; private set; }
 
@@ -134,7 +351,7 @@ public sealed class WalkthroughTab : FrameView
             ShowStop(walkthrough.Stops.Count, atTitle: true);
             return;
         }
-        Relayout(force: true);
+        Relayout(force: true, changed: true);
         SetNeedsDraw();
     }
 
@@ -145,11 +362,12 @@ public sealed class WalkthroughTab : FrameView
         {
             var at = _current;
             if (Current is { Kind: PageRowKind.File }) at++;
-            if (at >= _rows.Count || _rows[at] is not { Kind: PageRowKind.Code, File: { } file }) return null;
+            if (at >= _rows.Count || _rows[at] is not { Kind: PageRowKind.Code or PageRowKind.Comment, File: { } file }) return null;
+            bool Inside(int i) => _rows[i] is { Kind: PageRowKind.Code or PageRowKind.Comment } row && row.File == file;
             var (first, last) = (at, at);
-            while (first > 0 && _rows[first - 1].Kind == PageRowKind.Code && _rows[first - 1].File == file) first--;
-            while (last < _rows.Count - 1 && _rows[last + 1].Kind == PageRowKind.Code && _rows[last + 1].File == file) last++;
-            var places = Enumerable.Range(first, last - first + 1).Select(i => _rows[i].Line.Place).ToList();
+            while (first > 0 && Inside(first - 1)) first--;
+            while (last < _rows.Count - 1 && Inside(last + 1)) last++;
+            var places = Enumerable.Range(first, last - first + 1).Where(i => _rows[i].Kind == PageRowKind.Code).Select(i => _rows[i].Line.Place).ToList();
             var count = (file.IsDeleted ? file.Before : file.After).Count;
             var top = Math.Clamp(places.Min() - 1, 0, Math.Max(0, count - 1));
             return new WalkthroughBlock(file, top, Math.Clamp(places.Max() - 1, top, Math.Max(0, count - 1)));
@@ -189,7 +407,8 @@ public sealed class WalkthroughTab : FrameView
                 (var count, 0) => $"{count} {Plural.Of(count, "change")}",
                 var (count, current) => $"Change {current} of {count}",
             };
-            return $"Stop {Stop} of {Walkthrough.Stops.Count}  •  +{added} −{removed}  •  {change}";
+            var selected = Selection is null ? string.Empty : $"  •  {Plural.Count(SelectedCode().Count(), "line")} selected";
+            return $"Stop {Stop} of {Walkthrough.Stops.Count}  •  +{added} −{removed}  •  {change}{selected}";
         }
     }
 
@@ -199,6 +418,7 @@ public sealed class WalkthroughTab : FrameView
         stop = Math.Clamp(stop, 0, Walkthrough.Stops.Count);
         _places[Stop] = (_current, _top);
         Stop = stop;
+        _anchor = null;
         (_current, _top) = atTitle ? (0, 0) : _places.GetValueOrDefault(stop);
         _column = 0;
         Relayout(force: true);
@@ -228,7 +448,7 @@ public sealed class WalkthroughTab : FrameView
         }
         if (_current > 0)
         {
-            MoveTo(0);
+            Go(0);
             return true;
         }
         if (Stop == 0) return false;
@@ -254,9 +474,13 @@ public sealed class WalkthroughTab : FrameView
                 if (at < 0) return flag.Path.Length > 0 ? new WalkthroughTarget(flag.Path, flag.Line) : null;
                 ShowChange(at);
                 return null;
+            case { Kind: PageRowKind.Comment, Thread: { } thread }:
+                if (!_expanded.Add(thread)) _expanded.Remove(thread);
+                Relayout(force: true, changed: true);
+                return null;
             case { Kind: PageRowKind.More }:
                 if (!_moreOpen.Remove(Stop)) _moreOpen.Add(Stop);
-                Relayout(force: true);
+                Relayout(force: true, changed: true);
                 return null;
             case { Kind: PageRowKind.Gap or PageRowKind.Meta, Stop: { } stop }:
                 ShowStop(stop, atTitle: true);
@@ -273,7 +497,7 @@ public sealed class WalkthroughTab : FrameView
         SetNeedsDraw();
     }
 
-    private int PageHeight => Math.Max(1, Viewport.Height);
+    private int PageHeight => Math.Max(1, Viewport.Height - HeaderHeight);
 
     private int Digits => Math.Max(3, Files.Values.Select(f => Math.Max(f.Before.Count, f.After.Count)).DefaultIfEmpty().Max().ToString(CultureInfo.InvariantCulture).Length);
 
@@ -303,26 +527,38 @@ public sealed class WalkthroughTab : FrameView
 
     private void ShowChange(int row)
     {
-        MoveTo(row);
+        Go(row);
         ScrollTo(row - 2);
     }
 
-    private void Relayout(bool force = false)
+    private void Relayout(bool force = false, bool changed = false)
     {
         var width = Viewport.Width;
         if (!force && width == _laidWidth) return;
+        changed |= width != _laidWidth;
         _laidWidth = width;
-        _rows = WalkthroughPage.Lay(Walkthrough, Stop, Files, width, _moreOpen.Contains(Stop), _introTitle, Writing);
+        _rows = LayStop(Stop, width);
         _changes = WalkthroughPage.ChangeStarts(_rows);
         _current = Math.Clamp(_current, 0, Math.Max(0, _rows.Count - 1));
         ScrollTo(_top);
+        if (changed) ContentChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>Scrolls a page up (-1) or down (1), taking the current row with it.</summary>
     public bool Page(int direction)
     {
         ScrollTo(_top + direction * PageHeight);
-        return MoveTo(_current + direction * PageHeight);
+        return Go(_current + direction * PageHeight);
+    }
+
+    private IReadOnlyList<PageRow> LayStop(int stop, int width) =>
+        WalkthroughPage.Lay(Walkthrough, stop, Files, width, _moreOpen.Contains(stop), _introTitle, Writing,
+            new PageComments(_threads, _drafts, _expanded.Contains, Times));
+
+    private bool Go(int row)
+    {
+        _anchor = null;
+        return MoveTo(row);
     }
 
     private bool MoveTo(int row)
@@ -363,17 +599,23 @@ public sealed class WalkthroughTab : FrameView
             normal with { Background = ThemeColor("diffEditor.removedLineBackground") ?? DiffTab.DefaultRemoved },
             normal with { Background = ThemeColor("diffEditor.insertedLineBackground") ?? DiffTab.DefaultInserted });
         PrepareSyntax();
+        var selection = Selection;
+        var selected = GetAttributeForRole(VisualRole.Active);
 
-        for (var y = 0; y < Viewport.Height; y++)
+        var header = HeaderHeight;
+        for (var y = header; y < Viewport.Height; y++)
         {
-            var index = _top + y;
+            var index = _top + y - header;
             Fill(0, y, Viewport.Width, normal);
             if (index >= _rows.Count) continue;
             var row = _rows[index];
             switch (row.Kind)
             {
                 case PageRowKind.Code:
-                    DrawCode(y, row, styles, index == _current);
+                    DrawCode(y, row, styles, index == _current, selection is { } s && index >= s.First && index <= s.Last ? selected : null);
+                    break;
+                case PageRowKind.Comment:
+                    DrawComment(y, row, normal, index == _current);
                     break;
                 case PageRowKind.File:
                     DrawFile(y, row, styles);
@@ -397,14 +639,42 @@ public sealed class WalkthroughTab : FrameView
                     DrawSpans(2, y, Viewport.Width - 2, row.Spans, styles, normal);
                     break;
             }
+            DrawFound(y, index, row);
             if (index == _current) Write(0, y, "▌", styles.Current with { Background = normal.Background, Foreground = styles.Current.Background });
         }
         return true;
     }
 
+    private void DrawFound(int y, int index, PageRow row)
+    {
+        if (_found.Count == 0) return;
+        var text = TextOf(row);
+        foreach (var match in _found)
+        {
+            if (match.Stop != Stop || match.Row != index || match.Column + match.Length > text.Length) continue;
+            var attribute = GetAttributeForRole(match == _currentMatch ? VisualRole.Active : VisualRole.Highlight);
+            var found = text.Substring(match.Column, match.Length);
+            if (row.Kind == PageRowKind.Code)
+            {
+                var start = Cells(text, match.Column) - _column;
+                if (start >= 0 && start < CodeWidth) Write(CodeX + start, y, Cut(found, CodeWidth - start), attribute);
+                continue;
+            }
+            var x = row.Kind switch
+            {
+                PageRowKind.Flag => 4,
+                PageRowKind.File => 5,
+                PageRowKind.Comment => CodeX,
+                _ when row.Busy && Writing => 4,
+                _ => 2,
+            };
+            Write(x + text[..match.Column].GetColumns(), y, found, attribute);
+        }
+    }
+
     private readonly record struct Styles(Attribute Normal, Attribute Faint, Attribute Strong, Attribute Link, Attribute Current, Attribute Removed, Attribute Inserted);
 
-    private void DrawCode(int y, PageRow row, Styles styles, bool current)
+    private void DrawCode(int y, PageRow row, Styles styles, bool current, Attribute? selected)
     {
         var line = row.Line;
         var tint = line.Kind switch
@@ -413,6 +683,7 @@ public sealed class WalkthroughTab : FrameView
             DiffLineKind.Removed => styles.Removed,
             _ => styles.Normal,
         };
+        if (current) tint = DiffTab.Lift(tint);
         Fill(1, y, Viewport.Width - 1, tint);
         var digits = Digits;
         var numbers = current ? styles.Current : tint with { Style = tint.Style | TextStyle.Faint };
@@ -426,7 +697,24 @@ public sealed class WalkthroughTab : FrameView
         var tokens = _tokens.GetValueOrDefault(file.Path);
         var cache = line.New is null ? tokens.Before : tokens.After;
         var source = line.New is { } n ? n - 1 : line.Old!.Value - 1;
-        DrawText(CodeX, y, CodeWidth, line.Text, tint, cache?.TokensFor(source));
+        if (selected is { } s)
+        {
+            Fill(CodeX, y, CodeWidth, s);
+            DrawText(CodeX, y, CodeWidth, line.Text, s, null);
+        }
+        else DrawText(CodeX, y, CodeWidth, line.Text, tint, cache?.TokensFor(source));
+    }
+
+    private void DrawComment(int y, PageRow row, Attribute normal, bool current)
+    {
+        var tint = normal with { Background = ThemeColor("editorCommentsWidget.rangeBackground") ?? DiffTab.DefaultComment };
+        if (current) tint = DiffTab.Lift(tint);
+        if (row.Thread is { Resolved: true }) tint = tint with { Style = tint.Style | TextStyle.Faint };
+        Fill(1, y, Viewport.Width - 1, tint);
+        var trailing = row.Trailing is { Length: > 0 } t ? $" {t}" : string.Empty;
+        var width = Math.Max(0, Viewport.Width - CodeX - trailing.GetColumns());
+        Write(CodeX, y, Cut(row.Spans[0].Text, width), tint);
+        if (trailing.Length > 0) Write(Viewport.Width - trailing.GetColumns(), y, trailing, tint);
     }
 
     private void DrawFile(int y, PageRow row, Styles styles)

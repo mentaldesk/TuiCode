@@ -254,7 +254,7 @@ public class WalkthroughHostTests : StaticConfigurationTest
             () => tab!.Stop == 2);
 
         Assert.Equal("Reviewed 1 of 2", workbench.Sidebar.Review.ReviewedText);
-        Assert.Equal([1], _store.Reviewed(workbench.Sidebar.Review.Review!));
+        Assert.Equal([1], _store.Reviewed(workbench.Sidebar.Review.Review!).Keys);
     }
 
     [Fact]
@@ -345,6 +345,123 @@ public class WalkthroughHostTests : StaticConfigurationTest
     }
 
     [Fact]
+    public async Task A_stop_whose_lines_changed_since_it_was_reviewed_says_changed_and_isnt_counted()
+    {
+        WriteWalkthrough();
+        _store.SetReviewed(Branch(), 1, "stale");
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var review = workbench.Sidebar.Review;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => workbench.Editor.Group.ActiveWalkthroughTab is { IsFocused: true });
+
+        Assert.Equal("Reviewed 0 of 2", review.ReviewedText);
+        Assert.Equal(["  Introduction", "Code", "  1 The top", "  2 The bottom"], review.Stops.Lines);
+        Assert.StartsWith(ReviewRow.ChangedMark, review.Stops.BadgeText(1));
+        Assert.DoesNotContain(ReviewRow.ChangedMark, review.Stops.BadgeText(2));
+    }
+
+    [Fact]
+    public async Task Reviewing_every_stop_that_touches_a_file_marks_it_viewed_on_GitHub()
+    {
+        WriteWalkthrough();
+        PullRequest();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var review = workbench.Sidebar.Review;
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => review.Review is { Viewed: not null },
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => host.App.InjectKey(Key.Space),
+            () => tab!.Stop == 2,
+            () => Assert.Empty(_gitHub.ViewedChanges),
+            () => host.App.InjectKey(Key.Space),
+            () => _gitHub.ViewedChanges.Count == 1);
+
+        Assert.Equal(("PR_1", "a.txt", true), _gitHub.ViewedChanges.Single());
+    }
+
+    [Fact]
+    public async Task A_thread_on_a_stop_s_lines_shows_under_its_line_and_badges_the_stop()
+    {
+        WriteWalkthrough();
+        PullRequest();
+        _gitHub.ReviewThreads = [new GitHubReviewThread("a.txt", 2, false, false, [new GitHubComment("octocat", default, "Why?")], 7)];
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => workbench.Sidebar.Review.Stops.BadgeText(1).Length > 0,
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => tab!.Rows.Any(r => r.Kind == PageRowKind.Comment));
+
+        Assert.Equal("● 1", workbench.Sidebar.Review.Stops.BadgeText(1)[..3]);
+        var rows = tab!.Rows.ToList();
+        var comment = rows.FindIndex(r => r.Kind == PageRowKind.Comment);
+        Assert.Equal(2, rows[comment - 1].Line.New);
+        Assert.Equal("octocat", rows[comment].Thread!.First!.Author);
+    }
+
+    [Fact]
+    public async Task Cc_on_a_flag_drafts_a_comment_on_its_line_starting_from_the_flag_s_text()
+    {
+        WriteWalkthrough();
+        PullRequest();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => workbench.Sidebar.Review.Review is { PullRequest: not null },
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => tab!.Stop == 1,
+            () =>
+            {
+                while (tab!.Current?.Kind != PageRowKind.Flag) host.App.InjectKey(Key.CursorDown);
+                commands.TryExecute(CommandIds.CreateComment);
+            },
+            () => Comment(workbench) is { Body: "Is this right?" },
+            () => host.App.InjectKey(Key.Enter.WithCtrl),
+            () => Comment(workbench) is null && tab!.Rows.Any(r => r.Draft is not null));
+
+        Assert.Equal("Draft review: 1 comment", workbench.Sidebar.Review.DraftReviewText);
+        var rows = tab!.Rows.ToList();
+        var draft = rows.FindIndex(r => r.Draft is not null);
+        Assert.Equal(new DraftComment("a.txt", 2, "Is this right?"), rows[draft].Draft);
+        Assert.Equal(2, rows[draft - 1].Line.New);
+    }
+
+    [Fact]
+    public async Task Ctrl_F_finds_text_in_any_stop_and_shows_the_stop_it_s_in()
+    {
+        WriteWalkthrough();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => host.App.InjectKey(Key.F.WithCtrl),
+            () => { foreach (var c in "changed 19") host.App.InjectKey(new Key(c)); },
+            () => tab!.Stop == 2);
+
+        Assert.Equal(PageRowKind.Code, tab!.Current!.Kind);
+        Assert.Equal(19, tab.Current.Line.New);
+    }
+
+    [Fact]
     public async Task Alt_down_and_up_in_the_stops_list_show_the_next_and_previous_stop()
     {
         WriteWalkthrough();
@@ -400,6 +517,79 @@ public class WalkthroughHostTests : StaticConfigurationTest
         Assert.Equal(1, tab!.Stop);
     }
 
+    [Fact]
+    public async Task Shift_arrows_select_lines_of_one_file_and_cc_drafts_a_comment_on_them()
+    {
+        WriteWalkthrough();
+        PullRequest();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => workbench.Sidebar.Review.Review is { PullRequest: not null },
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => tab!.Stop == 1,
+            () =>
+            {
+                while (tab!.Current?.Kind != PageRowKind.Code) host.App.InjectKey(Key.CursorDown);
+                for (var i = 0; i < 3; i++) host.App.InjectKey(Key.CursorDown.WithShift);
+            },
+            () => tab!.SelectedNewLines == (1, 3),
+            () => commands.TryExecute(CommandIds.CreateComment),
+            () => Comment(workbench) is { Body: "Is this right?" },
+            () =>
+            {
+                Assert.Equal("Comment on a.txt:1–3", Comment(workbench)!.Title);
+                host.App.InjectKey(Key.Enter.WithCtrl);
+            },
+            () => Comment(workbench) is null && tab!.Rows.Any(r => r.Draft is not null));
+
+        var rows = tab!.Rows.ToList();
+        var draft = rows.FindIndex(r => r.Draft is not null);
+        Assert.Equal(new DraftComment("a.txt", 3, "Is this right?", 1), rows[draft].Draft);
+        Assert.Equal(3, rows[draft - 1].Line.New);
+        Assert.Null(tab.Selection);
+    }
+
+    [Fact]
+    public async Task A_selection_stays_in_the_run_of_code_it_started_in()
+    {
+        WriteWalkthrough();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => tab!.Stop == 1,
+            () =>
+            {
+                while (tab!.Current?.Kind != PageRowKind.Code) host.App.InjectKey(Key.CursorDown);
+                for (var i = 0; i < 20; i++) host.App.InjectKey(Key.CursorDown.WithShift);
+            },
+            () => tab!.Selection is not null);
+
+        var (first, last) = tab!.Selection!.Value;
+        Assert.Equal(PageRowKind.Code, tab.Rows[last].Kind);
+        Assert.NotEqual(PageRowKind.Code, tab.Rows[last + 1].Kind);
+        Assert.Equal([1, 2, 3, 4], tab.Rows.Skip(first).Take(last - first + 1).Select(r => r.Line.New).OfType<int>());
+        Assert.Contains("5 lines selected", tab.Status);
+    }
+
+    private void PullRequest()
+    {
+        _gitHub.PullRequest = new GitHubPullRequest(719, "Walk", "main", "feature", default, "e11a", "PR_1");
+        _git.RepoFiles["e11a:a.txt"] = _fs.File.ReadAllText("/work/a.txt");
+    }
+
+    private static CommentView? Comment(Workbench.Workbench workbench) =>
+        workbench.SubViews.OfType<CommentView>().SingleOrDefault();
+
     private BranchReview Branch() => new(_fs.Path.GetFullPath("/work"), "feature", "main", "b45e", []);
 
     private void WriteWalkthrough() => _fs.AddFile(_store.PathFor(Branch()), new MockFileData(Json));
@@ -416,7 +606,7 @@ public class WalkthroughHostTests : StaticConfigurationTest
     {
         commands = new CommandService();
         var host = new WorkbenchHost(workbench, commands, new KeybindingService(commands), new InputScopeStack(),
-            new InMemorySettingsService(), driverName: DriverRegistry.Names.ANSI, git: _git, fileSystem: _fs, agents: _agent,
+            new InMemorySettingsService(), driverName: DriverRegistry.Names.ANSI, git: _git, gitHub: _gitHub, fileSystem: _fs, agents: _agent,
             assistantSessions: new AssistantSessions(_fs, _fs.Path.GetFullPath("/home/.tui/TuiCode.assistant.json")))
         {
             Walkthroughs = _store,

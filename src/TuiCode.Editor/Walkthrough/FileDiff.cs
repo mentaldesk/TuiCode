@@ -18,13 +18,15 @@ public sealed class FileDiff
 
     private const int MaxEdits = 5_000;
 
+    private readonly List<int> _hunks;
+
     public FileDiff(string path, IReadOnlyList<string> before, IReadOnlyList<string> after, bool deleted = false)
     {
         Path = path;
         Before = before;
         After = after;
         IsDeleted = deleted;
-        Lines = Compute(before, after, deleted);
+        (Lines, _hunks) = Compute(before, after, deleted);
         Added = Lines.Count(l => l.Kind == DiffLineKind.Added);
         Removed = Lines.Count(l => l.Kind == DiffLineKind.Removed);
     }
@@ -49,15 +51,21 @@ public sealed class FileDiff
     public IReadOnlyList<int> Select(int from, int to) =>
         [.. Enumerable.Range(0, Lines.Count).Where(i => Lines[i].Place >= from && Lines[i].Place <= to)];
 
-    private static List<DiffLine> Compute(IReadOnlyList<string> before, IReadOnlyList<string> after, bool deleted)
+    /// <summary>Which hunk, as git prints the diff, the line at <paramref name="index"/> of <see cref="Lines"/> is in.</summary>
+    public int HunkOf(int index) => _hunks[index];
+
+    private static (List<DiffLine> Lines, List<int> Hunks) Compute(IReadOnlyList<string> before, IReadOnlyList<string> after, bool deleted)
     {
         var hunks = LineDiff.Hunks(before, after, MaxEdits);
         var lines = new List<DiffLine>();
+        var hunkOf = new List<int>();
+        var hunkNumber = 0;
         var shown = 0;
         for (var h = 0; h < hunks.Count; h++)
         {
             var hunk = hunks[h];
             var offset = hunk.NewStart - hunk.OldStart;
+            if (lines.Count > 0 && hunk.OldStart - Context > shown) hunkNumber++;
             for (var old = Math.Max(shown, hunk.OldStart - Context); old < hunk.OldStart; old++)
                 lines.Add(new DiffLine(DiffLineKind.Context, old + 1, old + offset + 1, old + offset + 1, before[old]));
             for (var old = hunk.OldStart; old < hunk.OldStart + hunk.OldCount; old++)
@@ -71,7 +79,8 @@ public sealed class FileDiff
             for (var old = end; old < Math.Min(end + Context, next); old++)
                 lines.Add(new DiffLine(DiffLineKind.Context, old + 1, old + shift + 1, old + shift + 1, before[old]));
             shown = Math.Min(end + Context, next);
+            hunkOf.AddRange(Enumerable.Repeat(hunkNumber, lines.Count - hunkOf.Count));
         }
-        return lines;
+        return (lines, hunkOf);
     }
 }
