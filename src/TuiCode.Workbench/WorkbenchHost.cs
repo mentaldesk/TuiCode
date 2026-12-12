@@ -1139,6 +1139,8 @@ public sealed partial class WorkbenchHost : IDisposable
         keybindings.Bind("Alt+PageUp", CommandIds.PreviousStop);
         keybindings.Bind("Alt+CursorDown", CommandIds.NextStop);
         keybindings.Bind("Alt+CursorUp", CommandIds.PreviousStop);
+        keybindings.Bind("PageUp", CommandIds.ScrollWalkthroughUp);
+        keybindings.Bind("PageDown", CommandIds.ScrollWalkthroughDown);
         keybindings.Bind("Ctrl+G F", CommandIds.RevealInExplorer);
         keybindings.Bind("Ctrl+G A", CommandIds.AiAssistance);
         keybindings.Bind("Ctrl+G D", CommandIds.GoToDefinition);

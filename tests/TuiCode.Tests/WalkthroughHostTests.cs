@@ -369,6 +369,37 @@ public class WalkthroughHostTests : StaticConfigurationTest
         Assert.Equal(1, review.SelectedStop);
     }
 
+    [Fact]
+    public async Task PgDn_and_PgUp_in_the_stops_list_scroll_the_walkthrough_and_leave_the_keys_there()
+    {
+        WriteWalkthrough();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var review = workbench.Sidebar.Review;
+        WalkthroughTab? tab = null;
+        var top = 0;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => commands.TryExecute(CommandIds.FocusReview),
+            () => review.StopsHaveFocus,
+            () => host.App.InjectKey(Key.CursorDown.WithAlt),
+            () => tab!.Stop == 1,
+            () =>
+            {
+                top = tab!.CurrentRow;
+                host.App.InjectKey(Key.PageDown);
+            },
+            () => tab!.CurrentRow > top,
+            () => host.App.InjectKey(Key.PageUp),
+            () => tab!.CurrentRow == top);
+
+        Assert.True(review.StopsHaveFocus);
+        Assert.Equal(1, review.SelectedStop);
+        Assert.Equal(1, tab!.Stop);
+    }
+
     private BranchReview Branch() => new(_fs.Path.GetFullPath("/work"), "feature", "main", "b45e", []);
 
     private void WriteWalkthrough() => _fs.AddFile(_store.PathFor(Branch()), new MockFileData(Json));

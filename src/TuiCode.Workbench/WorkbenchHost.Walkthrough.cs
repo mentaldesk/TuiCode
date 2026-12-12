@@ -58,6 +58,10 @@ public sealed partial class WorkbenchHost
             () => InRepo() && _walk is not { Writing: true });
         _commands.Register(CommandIds.StopWritingWalkthrough, "Stop writing walkthrough", () => _assistant?.Stop(), CommandScope.Review,
             () => _walk is { Writing: true });
+        _commands.Register(CommandIds.ScrollWalkthroughUp, "Scroll walkthrough up", () => ShowingWalkthroughTab()?.Page(-1),
+            CommandScope.Review, () => ShowingWalkthroughTab() is not null);
+        _commands.Register(CommandIds.ScrollWalkthroughDown, "Scroll walkthrough down", () => ShowingWalkthroughTab()?.Page(1),
+            CommandScope.Review, () => ShowingWalkthroughTab() is not null);
 
         var review = _workbench.Sidebar.Review;
         review.CanWalkThrough = branch => Walkthroughs.Exists(branch) || WritingAgent() is not null;
@@ -262,6 +266,12 @@ public sealed partial class WorkbenchHost
         _workbench.StatusBar.ShowMessage($"Walkthrough written: {written.Stops.Count} stops");
     }
 
+    /// <summary>The walkthrough's tab while the Review tab lists its stops and the tab is the one its group shows.</summary>
+    private WalkthroughTab? ShowingWalkthroughTab() =>
+        _workbench.Sidebar.Review.InWalkthrough && OpenWalkthroughTab is { } tab && _workbench.Editor.Groups.Holding(tab)?.Value == tab
+            ? tab
+            : null;
+
     private void ShowWalkthroughTab(WalkthroughTab tab)
     {
         if (_workbench.Editor.Groups.Holding(tab) is { } group)
@@ -408,6 +418,5 @@ public sealed partial class WorkbenchHost
         .. KeyRowOf(CommandIds.ToggleViewed, "Mark stop reviewed or not"),
         .. AllKeysRow(CommandIds.NextStop, "Show the next stop"),
         .. AllKeysRow(CommandIds.PreviousStop, "Show the previous stop"),
-        .. KeyRowOf(CommandIds.StopWritingWalkthrough, "Stop writing the walkthrough"),
     ];
 }

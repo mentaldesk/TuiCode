@@ -64,8 +64,8 @@ public sealed class WalkthroughTab : FrameView
 
         AddCommand(Command.Up, () => MoveTo(_current - 1));
         AddCommand(Command.Down, () => MoveTo(_current + 1));
-        AddCommand(Command.PageUp, () => { ScrollTo(_top - PageHeight); return MoveTo(_current - PageHeight); });
-        AddCommand(Command.PageDown, () => { ScrollTo(_top + PageHeight); return MoveTo(_current + PageHeight); });
+        AddCommand(Command.PageUp, () => Page(-1));
+        AddCommand(Command.PageDown, () => Page(1));
         AddCommand(Command.Start, () => MoveTo(0));
         AddCommand(Command.End, () => MoveTo(int.MaxValue));
         AddCommand(Command.ScrollUp, () => ScrollTo(_top - 1));
@@ -316,6 +316,13 @@ public sealed class WalkthroughTab : FrameView
         _changes = WalkthroughPage.ChangeStarts(_rows);
         _current = Math.Clamp(_current, 0, Math.Max(0, _rows.Count - 1));
         ScrollTo(_top);
+    }
+
+    /// <summary>Scrolls a page up (-1) or down (1), taking the current row with it.</summary>
+    public bool Page(int direction)
+    {
+        ScrollTo(_top + direction * PageHeight);
+        return MoveTo(_current + direction * PageHeight);
     }
 
     private bool MoveTo(int row)
