@@ -820,6 +820,10 @@ public sealed partial class WorkbenchHost : IDisposable
         _commands.Register(CommandIds.ScrollDiffRight, "Scroll diff right", () => ScrollDiff(1), CommandScope.Diff);
         _commands.Register(CommandIds.ScrollDiffPageLeft, "Scroll diff a page left", () => ScrollDiff(-1, page: true), CommandScope.Diff);
         _commands.Register(CommandIds.ScrollDiffPageRight, "Scroll diff a page right", () => ScrollDiff(1, page: true), CommandScope.Diff);
+        _commands.Register(CommandIds.SelectLineUp, "Select line up", () => ExtendLineSelection(-1), CommandScope.Diff);
+        _commands.Register(CommandIds.SelectLineDown, "Select line down", () => ExtendLineSelection(1), CommandScope.Diff);
+        _commands.Register(CommandIds.CopyLines, "Copy lines", CopyLines, CommandScope.Diff);
+        _commands.Register(CommandIds.ClearLineSelection, "Clear line selection", ClearLineSelection, CommandScope.Diff, HasLineSelection);
         _commands.Register(CommandIds.CompareToRevision, "Compare to revision", CompareToRevision,
             CommandScope.Editor, () => GitRepository.Contains(Group.ActiveTab?.File.Directory));
         _commands.Register(CommandIds.CompareToOtherFile, "Compare to other file", CompareToOtherFile, CommandScope.Editor, FileOpen);
@@ -1041,6 +1045,7 @@ public sealed partial class WorkbenchHost : IDisposable
             .. KeyRowOf(CommandIds.GoToChangeLine, "Go to this line"),
             .. PairRow(CommandIds.ScrollDiffLeft, CommandIds.ScrollDiffRight, "Scroll sideways"),
             .. PairRow(CommandIds.ScrollDiffPageLeft, CommandIds.ScrollDiffPageRight, "Page sideways"),
+            .. SelectionHelp(),
             .. GroupHelp(),
         ];
         return rows.Length == 0 ? null : HelpSheet.Place("Diff", rows);
@@ -1048,6 +1053,14 @@ public sealed partial class WorkbenchHost : IDisposable
         IEnumerable<KeyRow> PairRow(string backId, string forwardId, string description) =>
             KeyPair(backId, forwardId) is { } keys ? [new KeyRow(keys, description)] : [];
     }
+
+    /// <summary>The keys that select lines in a diff or the walkthrough, and act on them.</summary>
+    private IEnumerable<KeyRow> SelectionHelp() =>
+    [
+        .. KeyPair(CommandIds.SelectLineUp, CommandIds.SelectLineDown) is { } keys ? [new KeyRow(keys, "Select lines, as dragging does")] : Array.Empty<KeyRow>(),
+        .. KeyRowOf(CommandIds.CopyLines, "Copy the selected lines, or this row"),
+        .. KeyRowOf(CommandIds.ClearLineSelection, "Clear the selection"),
+    ];
 
     /// <summary><c>Shift+← →</c>: both keys, sharing their modifiers when they have the same ones.</summary>
     private string? KeyPair(string backId, string forwardId)
@@ -1203,6 +1216,10 @@ public sealed partial class WorkbenchHost : IDisposable
         keybindings.Bind("CursorRight", CommandIds.ScrollDiffRight);
         keybindings.Bind("Shift+CursorLeft", CommandIds.ScrollDiffPageLeft);
         keybindings.Bind("Shift+CursorRight", CommandIds.ScrollDiffPageRight);
+        keybindings.Bind("Shift+CursorUp", CommandIds.SelectLineUp);
+        keybindings.Bind("Shift+CursorDown", CommandIds.SelectLineDown);
+        keybindings.Bind("Ctrl+C", CommandIds.CopyLines);
+        keybindings.Bind("Esc", CommandIds.ClearLineSelection);
 
         keybindings.Bind("Enter", CommandIds.SearchFocusResults);
         keybindings.Bind("CursorDown", CommandIds.SearchFocusResults);
@@ -3609,6 +3626,32 @@ public sealed partial class WorkbenchHost : IDisposable
         _workbench.Editor.Group.ActiveWalkthroughTab?.ScrollSideways(direction, page);
     }
 
+    private void ExtendLineSelection(int direction)
+    {
+        _workbench.Editor.Group.ActiveDiffTab?.ExtendSelection(direction);
+        _workbench.Editor.Group.ActiveWalkthroughTab?.ExtendSelection(direction);
+    }
+
+    private void CopyLines()
+    {
+        var text = _workbench.Editor.Group.ActiveDiffTab?.SelectedText ?? _workbench.Editor.Group.ActiveWalkthroughTab?.SelectedText;
+        if (string.IsNullOrEmpty(text))
+        {
+            _workbench.StatusBar.ShowMessage("Nothing to copy on this row");
+            return;
+        }
+        _workbench.ShowCopy(CopyToClipboard(text));
+    }
+
+    private bool HasLineSelection() =>
+        _workbench.Editor.Group.ActiveDiffTab?.Selection is not null || _workbench.Editor.Group.ActiveWalkthroughTab?.Selection is not null;
+
+    private void ClearLineSelection()
+    {
+        _workbench.Editor.Group.ActiveDiffTab?.ClearSelection();
+        _workbench.Editor.Group.ActiveWalkthroughTab?.ClearSelection();
+    }
+
     private void MoveToChange(int direction)
     {
         if (_workbench.Editor.Group.ActiveWalkthroughTab is { } walkthrough)
@@ -4309,7 +4352,24 @@ public sealed partial class WorkbenchHost : IDisposable
             _workbench.StatusBar.ShowMessage("Open a file from the Review tab to comment");
             return;
         }
-        if (diff.CurrentHeadLine is not { } line)
+        int? first = null;
+        int line;
+        if (diff.Selection is not null)
+        {
+            if (diff.SelectedHeadLines is not { } lines)
+            {
+                _workbench.StatusBar.ShowMessage("Comment on a line on the right");
+                return;
+            }
+            if (!diff.SelectionInOneHunk)
+            {
+                _workbench.StatusBar.ShowMessage(OneHunk);
+                return;
+            }
+            (first, line) = (lines.First, lines.Last);
+        }
+        else if (diff.CurrentHeadLine is { } at) line = at;
+        else
         {
             _workbench.StatusBar.ShowMessage("Comment on a line on the right");
             return;
@@ -4332,9 +4392,11 @@ public sealed partial class WorkbenchHost : IDisposable
                 return;
             }
             OpenDrafts(review);
-            OpenComment(diff, path, line, null);
+            OpenComment(diff, path, line, null, first);
         });
     }
+
+    private const string OneHunk = "Select lines of one change: GitHub takes a comment on a change and the 3 lines either side";
 
     /// <summary>
     /// Replies to <paramref name="thread"/> (#189). GitHub can't hold a reply in a pending review, so it's
@@ -4386,14 +4448,15 @@ public sealed partial class WorkbenchHost : IDisposable
     private static bool MatchesHead(string? content, DiffTab diff) =>
         content is { } text && diff.Source is { } source && DiffTab.SplitLines(text).SequenceEqual(source.Lines);
 
-    private void OpenComment(DiffTab diff, string path, int line, DraftComment? draft)
+    private void OpenComment(DiffTab diff, string path, int line, DraftComment? draft, int? first = null)
     {
         if (_activeComment is not null) return;
-        var view = new CommentView(path, line, draft);
+        var view = new CommentView(path, line, draft, firstLine: first);
         view.Added += (_, body) =>
         {
-            if (draft is null) Drafts.Add(path, line, body);
+            if (draft is null) Drafts.Add(path, line, body, first);
             else Drafts.Replace(draft, body);
+            diff.ClearSelection();
             view.Finish();
             ShowDrafts(diff, path);
         };

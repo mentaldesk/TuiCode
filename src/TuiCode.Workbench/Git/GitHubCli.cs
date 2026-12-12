@@ -200,18 +200,26 @@ public sealed class GitHubCli(string executable = "gh", TimeSpan? timeout = null
         return run.ExitCode == 0 ? GitHubResult<bool>.Success(true) : GitHubResult<bool>.Failure(ErrorMessage(run));
     }
 
-    /// <summary>The review and its line comments as one request body, all on the head side.</summary>
+    /// <summary>The review and its line comments as one request body, all on the head side, a range as <c>start_line</c> to <c>line</c>.</summary>
     internal static string ReviewBody(GitHubReviewVerdict verdict, string summary, IReadOnlyList<DraftComment> comments)
     {
         var onLines = new JsonArray();
         foreach (var comment in comments)
-            onLines.Add((JsonNode)new JsonObject
+        {
+            var onLine = new JsonObject
             {
                 ["path"] = comment.Path,
                 ["line"] = comment.Line,
                 ["side"] = "RIGHT",
                 ["body"] = comment.Body,
-            });
+            };
+            if (comment.StartLine is { } start && start < comment.Line)
+            {
+                onLine["start_line"] = start;
+                onLine["start_side"] = "RIGHT";
+            }
+            onLines.Add((JsonNode)onLine);
+        }
         var body = new JsonObject
         {
             ["event"] = verdict switch

@@ -45,6 +45,8 @@ public sealed class DiffTab : FrameView
     private List<DraftComment> _placedDrafts = [];
     private int _top;
     private int _current;
+    private int? _anchor;
+    private int? _pressed;
     private (int Start, int End)? _reverted;
     private int _column;
     private int? _widest;
@@ -114,12 +116,12 @@ public sealed class DiffTab : FrameView
         Padding!.GetOrCreateView().Add(_scrollBar, _sidewaysBar);
         ViewportChanged += (_, _) => SyncScrollBar();
 
-        AddCommand(Command.Up, () => MoveTo(_current - 1));
-        AddCommand(Command.Down, () => MoveTo(_current + 1));
-        AddCommand(Command.PageUp, () => { ScrollTo(_top - PageHeight); return MoveTo(_current - PageHeight); });
-        AddCommand(Command.PageDown, () => { ScrollTo(_top + PageHeight); return MoveTo(_current + PageHeight); });
-        AddCommand(Command.Start, () => MoveTo(0));
-        AddCommand(Command.End, () => MoveTo(int.MaxValue));
+        AddCommand(Command.Up, () => Go(_current - 1));
+        AddCommand(Command.Down, () => Go(_current + 1));
+        AddCommand(Command.PageUp, () => { ScrollTo(_top - PageHeight); return Go(_current - PageHeight); });
+        AddCommand(Command.PageDown, () => { ScrollTo(_top + PageHeight); return Go(_current + PageHeight); });
+        AddCommand(Command.Start, () => Go(0));
+        AddCommand(Command.End, () => Go(int.MaxValue));
         AddCommand(Command.ScrollUp, () => ScrollTo(_top - 1));
         AddCommand(Command.ScrollDown, () => ScrollTo(_top + 1));
         AddCommand(Command.ScrollLeft, () => ScrollSideways(-1));
@@ -223,6 +225,98 @@ public sealed class DiffTab : FrameView
     /// </summary>
     public int? CurrentHeadLine =>
         _current < _rows.Count && Diff.Rows[_rows[_current].Diff].Right is { } right ? right + 1 : null;
+
+    /// <summary>The rows of the diff selected with <c>Shift+↑ ↓</c> or a drag, first to last; null while nothing is.</summary>
+    public (int First, int Last)? Selection =>
+        _anchor is { } anchor && Diff.Rows.Count > 0 ? (Math.Min(anchor, CurrentDiffRow), Math.Max(anchor, CurrentDiffRow)) : null;
+
+    public void ClearSelection()
+    {
+        _anchor = null;
+        SetNeedsDraw();
+    }
+
+    /// <summary>Moves the current row a row of the diff up (-1) or down (1), selecting from where it was.</summary>
+    public bool ExtendSelection(int direction)
+    {
+        var to = CurrentDiffRow + direction;
+        if (to < 0 || to >= Diff.Rows.Count) return false;
+        _anchor ??= CurrentDiffRow;
+        return MoveTo(RowOf(to));
+    }
+
+    /// <summary>The head side's 1-based lines the selection covers, first to last; null when it covers none.</summary>
+    public (int First, int Last)? SelectedHeadLines =>
+        SelectedRows().Select(r => r.Right).OfType<int>().ToList() is { Count: > 0 } lines ? (lines.Min() + 1, lines.Max() + 1) : null;
+
+    /// <summary>Whether the selection is inside one hunk of the diff, as GitHub takes a comment on a range of lines.</summary>
+    public bool SelectionInOneHunk => Selection is { } s && Diff.InOneHunk(s.First, s.Last);
+
+    /// <summary>What <c>Ctrl+C</c> copies: the selected rows' right side, or their left where they have none; without a selection, the current row's.</summary>
+    public string SelectedText
+    {
+        get
+        {
+            List<DiffRow> rows = Selection is null && Diff.Rows.Count > 0 ? [Diff.Rows[CurrentDiffRow]] : SelectedRows();
+            var right = rows.Select(r => r.Right).OfType<int>().Select(i => _right[i]).ToList();
+            return string.Join('\n', right.Count > 0 ? right : rows.Select(r => r.Left).OfType<int>().Select(i => _left[i]));
+        }
+    }
+
+    public string? SelectionStatus => Selection is { } s ? $"{Plural.Count(s.Last - s.First + 1, "line")} selected" : null;
+
+    private List<DiffRow> SelectedRows() =>
+        Selection is { } s ? [.. Enumerable.Range(s.First, s.Last - s.First + 1).Select(i => Diff.Rows[i])] : [];
+
+    private DiffSide SelectedSide => SelectedRows().Any(r => r.Right is not null) ? DiffSide.Right : DiffSide.Left;
+
+    private bool Selected(int diffRow, DiffSide side) =>
+        Selection is { } s && diffRow >= s.First && diffRow <= s.Last && side == SelectedSide;
+
+    private int RowOf(int diffRow) => Math.Max(0, _rows.FindIndex(r => r.Diff == diffRow && !r.IsComment));
+
+    protected override bool OnMouseEvent(Mouse mouse)
+    {
+        const MouseFlags buttons = MouseFlags.LeftButtonPressed | MouseFlags.LeftButtonReleased | MouseFlags.LeftButtonClicked;
+        var flags = mouse.Flags;
+        if ((flags & buttons) == 0 || mouse.Position is not { } point) return base.OnMouseEvent(mouse);
+        if (flags.HasFlag(MouseFlags.LeftButtonReleased))
+        {
+            _pressed = null;
+            App?.Mouse.UngrabMouse();
+            return true;
+        }
+
+        var dragging = flags.HasFlag(MouseFlags.LeftButtonPressed) && flags.HasFlag(MouseFlags.PositionReport);
+        if (dragging && point.Y <= HeaderHeight) ScrollTo(_top - 1);
+        else if (dragging && point.Y >= Viewport.Height) ScrollTo(_top + 1);
+        var row = _top + Math.Clamp(point.Y, HeaderHeight + 1, Math.Max(HeaderHeight + 1, Viewport.Height - 1)) - HeaderHeight - 1;
+        if (!dragging && point.Y <= HeaderHeight) return base.OnMouseEvent(mouse);
+        if (row >= _rows.Count) row = _rows.Count - 1;
+        if (row < 0) return true;
+
+        if (dragging)
+        {
+            if (_pressed is not { } pressed) return true;
+            _anchor ??= _rows[pressed].Diff;
+            return MoveTo(RowOf(_rows[row].Diff));
+        }
+        if (flags.HasFlag(MouseFlags.LeftButtonPressed))
+        {
+            if (CanFocus && !HasFocus) SetFocus();
+            if (flags.HasFlag(MouseFlags.Shift))
+            {
+                _anchor ??= CurrentDiffRow;
+                MoveTo(RowOf(_rows[row].Diff));
+            }
+            else Go(row);
+            _pressed = row;
+            if (App is { } app && !app.Mouse.IsGrabbed(this)) app.Mouse.GrabMouse(this);
+            return true;
+        }
+        if (_anchor is null) Go(row);
+        return true;
+    }
 
     /// <summary>Shows <paramref name="drafts"/> under the lines they're on (#188).</summary>
     public void ShowDrafts(IReadOnlyList<DraftComment> drafts)
@@ -390,6 +484,7 @@ public sealed class DiffTab : FrameView
     {
         if (start < 0) return false;
         _reverted = null;
+        _anchor = null;
         // Change blocks count rows of the diff; comment rows (#186, #188) sit between them and are stepped over.
         _current = Math.Max(0, _rows.FindIndex(r => r.Diff == start && !r.IsComment));
         ScrollTo(_current - Reveal.Margin);
@@ -432,7 +527,7 @@ public sealed class DiffTab : FrameView
     {
         _currentMatch = match;
         _reverted = null;
-        MoveTo(Math.Max(0, _rows.FindIndex(r => r.Diff == match.Row && !r.IsComment)));
+        Go(RowOf(match.Row));
 
         var line = (match.Side == DiffSide.Left ? Diff.Rows[match.Row].Left : Diff.Rows[match.Row].Right) is { } l
             ? (match.Side == DiffSide.Left ? _left : _right)[l]
@@ -457,6 +552,7 @@ public sealed class DiffTab : FrameView
     public void Refresh()
     {
         _reverted = null;
+        _anchor = null;
         _left = _readLeft();
         _right = Source is { } source ? [.. source.SnapshotLines] : _rightRevision ?? [];
         Diff = AlignedDiff.Compute(_left, _right, MaxEdits);
@@ -551,6 +647,12 @@ public sealed class DiffTab : FrameView
         SyncScrollBar();
     }
 
+    private bool Go(int row)
+    {
+        _anchor = null;
+        return MoveTo(row);
+    }
+
     private bool MoveTo(int row)
     {
         _current = Math.Clamp(row, 0, Math.Max(0, _rows.Count - 1));
@@ -636,7 +738,8 @@ public sealed class DiffTab : FrameView
         var digits = Digits;
 
         var current = GetAttributeForRole(VisualRole.Focus);
-        var finds = new Found(GetAttributeForRole(VisualRole.Highlight), GetAttributeForRole(VisualRole.Active));
+        var selected = GetAttributeForRole(VisualRole.Active);
+        var finds = new Found(GetAttributeForRole(VisualRole.Highlight), selected);
         var reverted = normal with { Background = current.Background };
         var header = normal with { Style = normal.Style | TextStyle.Bold };
         PrepareSyntax();
@@ -658,13 +761,16 @@ public sealed class DiffTab : FrameView
             }
             DiffRow? row = index < _rows.Count ? Diff.Rows[_rows[index].Diff] : null;
             var changed = row?.Kind is DiffRowKind.Modified or DiffRowKind.LeftOnly or DiffRowKind.RightOnly;
-            Attribute? marked = row is not null && index == _current ? current : null;
+            var isCurrent = row is not null && index == _current;
+            Attribute? marked = isCurrent ? current : null;
             var tinted = IsReverted(row) ? reverted : normal;
             var words = index < _rows.Count && WordChanges.TryGetValue(_rows[index].Diff, out var found) ? found : ([], []);
             var diffRow = index < _rows.Count ? _rows[index].Diff : -1;
-            DrawSide(0, y, leftWidth, row?.Left, _left, LeftTokens, digits, changed ? '-' : ' ', changed ? removed : tinted, normal, marked, words.Left, removedText, finds.On(this, diffRow, DiffSide.Left));
+            var (leftTint, rightTint, blank) = (changed ? removed : tinted, changed ? inserted : tinted, normal);
+            if (isCurrent) (leftTint, rightTint, blank) = (Lift(leftTint), Lift(rightTint), Lift(blank));
+            DrawSide(0, y, leftWidth, row?.Left, _left, LeftTokens, digits, changed ? '-' : ' ', leftTint, blank, marked, words.Left, removedText, finds.On(this, diffRow, DiffSide.Left), Selected(diffRow, DiffSide.Left) ? selected : null);
             DrawSeparator(leftWidth, y, normal);
-            DrawSide(rightX, y, rightWidth, row?.Right, _right, RightTokens, digits, changed ? '+' : ' ', changed ? inserted : tinted, normal, marked, words.Right, insertedText, finds.On(this, diffRow, DiffSide.Right));
+            DrawSide(rightX, y, rightWidth, row?.Right, _right, RightTokens, digits, changed ? '+' : ' ', rightTint, blank, marked, words.Right, insertedText, finds.On(this, diffRow, DiffSide.Right), Selected(diffRow, DiffSide.Right) ? selected : null);
         }
         return true;
     }
@@ -708,14 +814,24 @@ public sealed class DiffTab : FrameView
         }
     }
 
-    private void DrawSide(int x, int y, int width, int? line, IReadOnlyList<string> lines, LineTokenCache? tokens, int digits, char marker, Attribute tint, Attribute normal, Attribute? current, TextRange[] words, Color wordBackground, Found found)
+    private void DrawSide(int x, int y, int width, int? line, IReadOnlyList<string> lines, LineTokenCache? tokens, int digits, char marker, Attribute tint, Attribute normal, Attribute? current, TextRange[] words, Color wordBackground, Found found, Attribute? selected)
     {
         var prefix = line is { } i ? $"{(i + 1).ToString().PadLeft(digits)}{marker} " : new string(' ', digits + 2);
         var number = marker == ' ' ? tint with { Style = tint.Style | TextStyle.Faint } : tint;
         var used = Math.Min(width, prefix.Length);
         DrawText(x, y, used, prefix, current ?? (line is null ? normal : number));
-        if (line is { } l) DrawText(x + used, y, width - used, lines[l], tint, tokens?.TokensFor(l), _column, words, wordBackground, found);
+        if (line is { } l && selected is { } s) DrawText(x + used, y, width - used, lines[l], s, skip: _column, found: found);
+        else if (line is { } l2) DrawText(x + used, y, width - used, lines[l2], tint, tokens?.TokensFor(l2), _column, words, wordBackground, found);
         else DrawText(x + used, y, width - used, "", normal);
+    }
+
+    /// <summary>The current row's background, lifted a little toward the text so the row stands out from its neighbours.</summary>
+    internal static Attribute Lift(Attribute attribute)
+    {
+        var (back, fore) = (attribute.Background, attribute.Foreground);
+        return attribute with { Background = new Color(Mix(back.R, fore.R), Mix(back.G, fore.G), Mix(back.B, fore.B)) };
+
+        static int Mix(byte from, byte to) => from + (to - from) * 15 / 100;
     }
 
     /// <summary>A thread row spans both panes, with its reply count at the right.</summary>

@@ -29,8 +29,8 @@ public sealed class CommentView : AppDialog
     /// <summary>Raised by Delete or <c>Ctrl+D</c>, which only an existing draft has.</summary>
     public event EventHandler? Deleted;
 
-    public CommentView(string path, int line, DraftComment? draft = null, string? start = null)
-        : this($"Comment on {path}:{line}", "Add", "Comment", draft?.Body ?? start, deletable: draft is not null)
+    public CommentView(string path, int line, DraftComment? draft = null, string? start = null, int? firstLine = null)
+        : this($"Comment on {path}:{DraftComment.Range(draft?.StartLine ?? firstLine, line)}", "Add", "Comment", draft?.Body ?? start, deletable: draft is not null)
     {
     }
 

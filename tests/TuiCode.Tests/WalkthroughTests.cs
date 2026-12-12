@@ -116,6 +116,22 @@ public class WalkthroughTests
     }
 
     [Fact]
+    public void A_range_across_two_hunks_shows_a_gap_where_git_leaves_lines_out()
+    {
+        string[] before = [.. Enumerable.Range(1, 20).Select(i => $"line {i}")];
+        var after = before.ToArray();
+        after[1] = "changed 2";
+        after[17] = "changed 18";
+        var file = new FileDiff("a.txt", before, after);
+        var walkthrough = new Walkthrough(null, [], [Stop(1, "Both", [new WalkthroughRange("a.txt", 1, 20)])]);
+
+        var rows = WalkthroughPage.Lay(walkthrough, 1, Files(file), 80, moreOpen: false, "intro");
+
+        var code = rows.Where(r => r.Kind is PageRowKind.Code or PageRowKind.Gap).Select(r => r.Kind == PageRowKind.Gap ? "gap" : r.Line.Text).ToList();
+        Assert.Equal(["line 4", "line 5", "gap", "line 15", "line 16"], code[4..9]);
+    }
+
+    [Fact]
     public void More_changes_stay_folded_until_opened()
     {
         var file = new FileDiff("b.txt", ["x"], ["y"]);

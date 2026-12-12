@@ -225,12 +225,35 @@ public class DiffTabDrawTests : StaticConfigurationTest
         Render(diff);
 
         var normal = diff.GetAttributeForRole(VisualRole.Editable);
-        Assert.Equal(normal.Background, BackgroundAt(1, 5));
+        Assert.Equal(DiffTab.Lift(normal).Background, BackgroundAt(1, 5));
         Assert.NotEqual(normal.Background, BackgroundAt(2, 5));
         Assert.NotEqual(normal.Background, BackgroundAt(2, 21));
         Assert.NotEqual(BackgroundAt(2, 5), BackgroundAt(2, 21));
         Assert.Equal(BackgroundAt(2, 5), BackgroundAt(3, 5));
         Assert.Equal(normal.Background, BackgroundAt(3, 21));
+    }
+
+    [Fact]
+    public void The_current_row_is_lifted_and_selected_lines_are_drawn_like_a_selection_on_the_side_they_have()
+    {
+        var diff = Diff("one\ntwo\nthree\nfour", "one\nTWO\nthree\nfour");
+        Render(diff);
+
+        diff.ExtendSelection(1);
+        diff.ExtendSelection(1);
+        Render(diff);
+
+        var normal = diff.GetAttributeForRole(VisualRole.Editable);
+        var selected = diff.GetAttributeForRole(VisualRole.Active);
+        Assert.Equal((0, 2), diff.Selection);
+        Assert.Equal((1, 3), diff.SelectedHeadLines);
+        Assert.Equal(selected.Background, BackgroundAt(1, 21));
+        Assert.Equal(selected.Background, BackgroundAt(2, 21));
+        Assert.Equal(normal.Background, BackgroundAt(1, 5));
+        Assert.Equal(DiffTab.Lift(normal).Background, BackgroundAt(3, 5));
+        Assert.Equal(normal.Background, BackgroundAt(4, 21));
+        Assert.Equal("one\nTWO\nthree", diff.SelectedText);
+        Assert.Equal("3 lines selected", diff.SelectionStatus);
     }
 
     [Fact]
@@ -511,7 +534,7 @@ public class DiffTabDrawTests : StaticConfigurationTest
         foreach (var col in new[] { 5, 21 })
         {
             Assert.Equal(Color.Parse(DarkKeyword), AttributeAt(1, col).Foreground);
-            Assert.Equal(normal.Background, BackgroundAt(1, col));
+            Assert.Equal(DiffTab.Lift(normal).Background, BackgroundAt(1, col));
             Assert.Equal(Color.Parse(DarkKeyword), AttributeAt(2, col).Foreground);
             Assert.Equal(BackgroundAt(2, col - 5), BackgroundAt(2, col));
             Assert.NotEqual(normal.Background, BackgroundAt(2, col));
@@ -620,10 +643,10 @@ public class DiffTabDrawTests : StaticConfigurationTest
         Render(diff);
 
         var normal = diff.GetAttributeForRole(VisualRole.Editable);
-        var removed = BackgroundAt(1, 5);
+        var removed = BackgroundAt(2, 5);
         Assert.NotEqual(normal.Background, removed);
-        Assert.Equal(removed, BackgroundAt(2, 5));
-        Assert.Equal(normal.Background, BackgroundAt(1, 21));
+        Assert.Equal(DiffTab.Lift(normal with { Background = removed }).Background, BackgroundAt(1, 5));
+        Assert.Equal(normal.Background, BackgroundAt(2, 21));
     }
 
     [Fact]

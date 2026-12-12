@@ -412,6 +412,12 @@ public sealed partial class WorkbenchHost
             { Kind: PageRowKind.Code, File: { } file } row => (file.Path, row.Line.New, row.Flag?.Text),
             _ => (null, null, null),
         };
+        int? first = null;
+        if (tab.Selection is not null)
+        {
+            (path, line, start) = (tab.SelectedFile?.Path, tab.SelectedNewLines?.Last, tab.SelectedFlag?.Text);
+            first = tab.SelectedNewLines?.First;
+        }
         if (path is null)
         {
             _workbench.StatusBar.ShowMessage("Comment on a line of code, or on a flag");
@@ -438,18 +444,19 @@ public sealed partial class WorkbenchHost
                 return;
             }
             OpenDrafts(review);
-            OpenWalkthroughComment(path, at, null, start);
+            OpenWalkthroughComment(path, at, null, start, first);
         });
     }
 
-    private void OpenWalkthroughComment(string path, int line, DraftComment? draft, string? start = null)
+    private void OpenWalkthroughComment(string path, int line, DraftComment? draft, string? start = null, int? first = null)
     {
         if (_activeComment is not null) return;
-        var view = new CommentView(path, line, draft, start);
+        var view = new CommentView(path, line, draft, start, first);
         view.Added += (_, body) =>
         {
-            if (draft is null) Drafts.Add(path, line, body);
+            if (draft is null) Drafts.Add(path, line, body, first);
             else Drafts.Replace(draft, body);
+            OpenWalkthroughTab?.ClearSelection();
             view.Finish();
             ShowDraftsOn(path);
         };
@@ -554,7 +561,8 @@ public sealed partial class WorkbenchHost
         new("Enter", "Go to the line, or open what's under it"),
         new("↑ ↓ PgUp PgDn", "Move through the stop"),
         .. KeyRowOf(CommandIds.FindInFile, "Find in the walkthrough"),
-        .. KeyRowOf(CommandIds.CreateComment, "Comment on the line, or reply to the thread"),
+        .. KeyRowOf(CommandIds.CreateComment, "Comment on the selected lines or this one, or reply to the thread"),
+        .. SelectionHelp(),
         .. KeyRowOf(CommandIds.CloseActiveEditor, "Close the walkthrough"),
     ]);
 

@@ -192,7 +192,7 @@ public static class WalkthroughPage
             var picked = run.SelectMany(r => file.Select(r.From, r.To)).Distinct().Order().ToList();
             for (var k = 0; k < picked.Count; k++)
             {
-                if (k > 0 && picked[k] != picked[k - 1] + 1)
+                if (k > 0 && (picked[k] != picked[k - 1] + 1 || file.HunkOf(picked[k]) != file.HunkOf(picked[k - 1])))
                 {
                     var left = Enumerable.Range(picked[k - 1] + 1, picked[k] - picked[k - 1] - 1)
                         .Select(i => owners.TryGetValue((path, i), out var owner) && owner != stop.Number ? owner : (int?)null)
