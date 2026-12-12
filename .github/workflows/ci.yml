@@ -40,8 +40,21 @@ jobs:
         run: dotnet build TuiCode.slnx --configuration Release
 
       - name: Test
-        # MTP args go after `--`. xunit.v3 ships the TRX report extension.
-        run: dotnet test TuiCode.slnx --configuration Release --no-build -- --report-trx --report-trx-filename test-results.trx --results-directory TestResults
+        # MTP args go after `--`. xunit.v3 ships the TRX report extension. The hang dump times the whole run, not a test.
+        run: dotnet test TuiCode.slnx --configuration Release --no-build -- --report-trx --report-trx-filename test-results.trx --results-directory TestResults --hangdump --hangdump-timeout 25m
+
+      - name: Stacks of a hung test run
+        if: failure()
+        shell: bash
+        run: |
+          dumps=$(find tests -name '*.dmp')
+          [ -n "$dumps" ] || exit 0
+          dotnet tool install dotnet-dump --tool-path "$RUNNER_TEMP/tools"
+          for dump in $dumps; do
+            echo "::group::$dump"
+            "$RUNNER_TEMP/tools/dotnet-dump" analyze "$dump" -c "clrstack -all" -c exit
+            echo "::endgroup::"
+          done
 
       - name: Upload test results
         if: always()
