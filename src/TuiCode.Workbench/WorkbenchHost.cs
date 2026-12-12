@@ -563,6 +563,8 @@ public sealed partial class WorkbenchHost : IDisposable
             _app.Iteration -= Open;
             _workbench.OpenStartupTarget(target);
             if (_settings.SettingsFileInvalid) _workbench.StatusBar.ShowNews(SettingsErrorMessage, Severity.Error);
+            if (target.PullRequest is { } pullRequest) AskBeforeSwitchingFolder(() => OpenPullRequest(pullRequest, target.Walkthrough));
+            else if (target.Walkthrough) GoToWalkthrough();
         }
     }
 
@@ -726,7 +728,7 @@ public sealed partial class WorkbenchHost : IDisposable
         // No default key (#358).
         _commands.Register(CommandIds.OpenFilePath, "Open file path", () => AskBeforeSwitchingFolder(OpenFilePath));
         // No default key (#184, #185, #187, #188).
-        _commands.Register(CommandIds.OpenPullRequest, "Open pull request", () => AskBeforeSwitchingFolder(OpenPullRequest),
+        _commands.Register(CommandIds.OpenPullRequest, "Open pull request", () => AskBeforeSwitchingFolder(() => OpenPullRequest()),
             CommandScope.Global, () => GitRepository.Contains(explorer.Root));
         // Ungated, so outside a repo it can say so (#359).
         _commands.Register(CommandIds.OpenWorktree, "Open worktree", () => AskBeforeSwitchingFolder(OpenWorktree));
@@ -4077,10 +4079,15 @@ public sealed partial class WorkbenchHost : IDisposable
     }
 
     /// <summary>Open pull request (<c>opr</c>): the picker opens at once and lists the repo's open PRs once gh has them (#525).</summary>
-    private void OpenPullRequest()
+    /// <summary><c>opr</c>, or <c>--pr</c> with the pull request it names already chosen and the walkthrough to open after it.</summary>
+    private void OpenPullRequest(StartupPullRequest? wanted = null, bool walkthrough = false)
     {
         if (_activePullRequestPicker is not null) return;
-        if (_workbench.Sidebar.Explorer.Root is not { } root) return;
+        if (_workbench.Sidebar.Explorer.Root is not { } root)
+        {
+            if (wanted is not null) _workbench.StatusBar.ShowMessage("Open a folder in the pull request's repository to review it");
+            return;
+        }
 
         var fileSystem = root.FileSystem;
         var view = new PullRequestPickerView();
@@ -4090,9 +4097,13 @@ public sealed partial class WorkbenchHost : IDisposable
         view.Picking += (_, picking) =>
         {
             picking.Cancel = true;
+            CheckOut(picking.Row);
+        };
+
+        void CheckOut(GitHubPullRequestSummary pullRequest)
+        {
             if (checkingOut || repoRoot is null) return;
             checkingOut = true;
-            var pullRequest = picking.Row;
             view.ShowBusy(pullRequest.Number);
 
             var checkout = Task.Run(() => PullRequestWorktreeAsync(fileSystem, repoRoot, pullRequest));
@@ -4108,7 +4119,7 @@ public sealed partial class WorkbenchHost : IDisposable
                 checkedOut = checkout.Result.Value;
                 view.Choose(pullRequest);
             });
-        };
+        }
 
         _activePullRequestPicker = view;
         HostedDialog.Show(_workbench, _scopes, view, () =>
@@ -4118,6 +4129,7 @@ public sealed partial class WorkbenchHost : IDisposable
             if (!view.Confirmed || checkedOut is null) return;
             _workbench.OpenFolder(fileSystem.DirectoryInfo.New(checkedOut));
             FocusReview();
+            if (walkthrough) GoToWalkthrough();
         });
         view.FilterField.SetFocus();
 
@@ -4139,16 +4151,26 @@ public sealed partial class WorkbenchHost : IDisposable
                     view.ShowLoadFailed($"{folder} isn't in a git repository", null);
                     return;
                 }
-                var listing = Task.Run(() => _gitHub.ListPullRequestsAsync(repo));
+                var listing = Task.Run(() => ListPullRequestsAsync(repo, wanted?.Repo));
                 WhenDone(listing, () =>
                 {
                     if (!ReferenceEquals(_activePullRequestPicker, view)) return;
-                    if (listing.Result.Error is { } listError)
+                    if (listing.Result.Mismatch is { } mismatch)
+                        view.ShowLoadFailed(mismatch, null);
+                    else if (listing.Result.List.Error is { } listError)
                         view.ShowLoadFailed(listError, Load);
                     else
                     {
                         repoRoot = repo;
-                        view.Load(listing.Result.Value);
+                        view.Load(listing.Result.List.Value);
+                        if (wanted is null) return;
+                        if (listing.Result.List.Value.FirstOrDefault(pr => pr.Number == wanted.Number) is { } pullRequest)
+                        {
+                            view.FilterField.Text = $"{wanted.Number}";
+                            CheckOut(pullRequest);
+                        }
+                        else view.ShowError($"#{wanted.Number} isn't an open pull request");
+                        wanted = null;
                     }
                 });
             });
@@ -4201,6 +4223,24 @@ public sealed partial class WorkbenchHost : IDisposable
             if (view.Confirmed && view.Chosen is { } worktree) _workbench.OpenFolder(fileSystem.DirectoryInfo.New(worktree.Path));
         });
         view.FilterField.SetFocus();
+    }
+
+    /// <summary>The repo's open pull requests, unless <paramref name="named"/> is a repo this clone's remotes aren't.</summary>
+    private async Task<(GitHubResult<IReadOnlyList<GitHubPullRequestSummary>> List, string? Mismatch)> ListPullRequestsAsync(string repoRoot, GitHubRepo? named)
+    {
+        if (named is not null)
+        {
+            var remotes = new[] { await _git.GetOriginUrlAsync(repoRoot), await _git.GetLinkRemoteUrlAsync(repoRoot) };
+            var clones = remotes.Select(remote => remote.Value is { } url ? GitHubRepo.Parse(url) : null).OfType<GitHubRepo>().ToList();
+            if (!clones.Any(clone => SameRepo(clone, named)))
+                return (default!, $"{repoRoot} isn't a clone of {named.Owner}/{named.Name}");
+        }
+        return (await _gitHub.ListPullRequestsAsync(repoRoot), null);
+
+        static bool SameRepo(GitHubRepo a, GitHubRepo b) =>
+            string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.Owner, b.Owner, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

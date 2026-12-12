@@ -62,6 +62,7 @@ public class UsageCliTests
     {
         var parsed = UsageCli.Flags
             .Concat(TerminalIntegrationCli.Flags)
+            .Concat(StartupArguments.Flags)
             .Append(DriverSelection.Flag);
 
         foreach (var flag in parsed)

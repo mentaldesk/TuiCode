@@ -3,6 +3,7 @@ using TuiCode.Abstractions;
 using TuiCode.Explorer;
 using TuiCode.Workbench;
 using TuiCode.Workbench.Controls;
+using TuiCode.Workbench.Configuration;
 using TuiCode.Workbench.Git;
 using TuiCode.Workbench.Parts;
 using TuiCode.Workbench.Review;
@@ -226,6 +227,83 @@ public class OpenPullRequestHostTests : StaticConfigurationTest
 
         Assert.Equal($"{_fs.Path.GetFullPath("/work")} isn't in a git repository", says);
         Assert.Equal(LoadState.Empty, state);
+    }
+
+    [Fact]
+    public async Task Pr_on_the_command_line_checks_the_pull_request_out_and_reviews_it()
+    {
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out _);
+        var worktree = _fs.Path.GetFullPath("/pr-129");
+        _fs.AddFile("/pr-129/b.txt", new MockFileData("bravo\n"));
+
+        host.OpenWhenRunning(new StartupTarget(_fs.DirectoryInfo.New("/work"), [], PullRequest: new StartupPullRequest(129)));
+        await HostSteps.Run(host, () => workbench.Sidebar.Explorer.Root?.FullName == worktree);
+
+        Assert.Equal([(worktree, 129)], _gitHub.Checkouts);
+        Assert.Equal(SidebarTab.Review, workbench.Sidebar.ActiveTab);
+        Assert.Null(Picker(workbench));
+    }
+
+    [Fact]
+    public async Task Pr_on_the_command_line_says_so_when_the_pull_request_isnt_open()
+    {
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out _);
+        var says = "";
+
+        host.OpenWhenRunning(new StartupTarget(_fs.DirectoryInfo.New("/work"), [], PullRequest: new StartupPullRequest(7)));
+        await HostSteps.Run(host,
+            () => Picker(workbench)?.Alert.Message is { Length: > 0 },
+            () =>
+            {
+                says = Picker(workbench)!.Alert.Message;
+                host.App.InjectKey(Key.Esc);
+            },
+            () => Picker(workbench) is null);
+
+        Assert.Equal("#7 isn't an open pull request", says);
+        Assert.Empty(_gitHub.Checkouts);
+        Assert.Equal(_fs.Path.GetFullPath("/work"), workbench.Sidebar.Explorer.Root?.FullName);
+    }
+
+    [Fact]
+    public async Task A_pull_requests_url_from_another_repo_is_refused()
+    {
+        _git.OriginUrl = "git@github.com:getsentry/sentry-dotnet.git";
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out _);
+        var says = "";
+
+        host.OpenWhenRunning(new StartupTarget(_fs.DirectoryInfo.New("/work"), [],
+            PullRequest: new StartupPullRequest(129, new("github.com", "mentaldesk", "TuiCode"))));
+        await HostSteps.Run(host,
+            () => Picker(workbench)?.State is LoadState.Empty,
+            () =>
+            {
+                says = Picker(workbench)!.Says();
+                host.App.InjectKey(Key.Esc);
+            },
+            () => Picker(workbench) is null);
+
+        Assert.Equal($"{_fs.Path.GetFullPath("/work")} isn't a clone of mentaldesk/TuiCode", says);
+        Assert.Empty(_gitHub.Checkouts);
+    }
+
+    [Fact]
+    public async Task A_pull_requests_url_from_the_clones_repo_is_checked_out()
+    {
+        _git.OriginUrl = "https://github.com/MentalDesk/TuiCode.git";
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out _);
+        var worktree = _fs.Path.GetFullPath("/pr-129");
+        _fs.AddFile("/pr-129/b.txt", new MockFileData("bravo\n"));
+
+        host.OpenWhenRunning(new StartupTarget(_fs.DirectoryInfo.New("/work"), [],
+            PullRequest: new StartupPullRequest(129, new("github.com", "mentaldesk", "TuiCode"))));
+        await HostSteps.Run(host, () => workbench.Sidebar.Explorer.Root?.FullName == worktree);
+
+        Assert.Equal([(worktree, 129)], _gitHub.Checkouts);
     }
 
     private static PullRequestPickerView? Picker(Workbench.Workbench workbench) =>
