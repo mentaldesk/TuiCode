@@ -39,7 +39,8 @@ public sealed class HangWatchdog : IDisposable
 
     private static void FailHung(string doing)
     {
-        var dump = Path.Combine(AppContext.BaseDirectory, $"{Environment.ProcessId}_hang.dmp");
+        var dir = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "TestResults")).FullName;
+        var dump = Path.Combine(dir, $"{Environment.ProcessId}_hang.dmp");
         new DiagnosticsClient(Environment.ProcessId).WriteDump(DumpType.WithHeap, dump);
         Environment.FailFast($"Hung for {Limit.TotalMinutes} minutes {doing}; dump written to {dump}");
     }
