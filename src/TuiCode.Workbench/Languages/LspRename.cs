@@ -54,6 +54,10 @@ public static class LspRename
         return [.. order.Where(p => byPath[p].Count > 0).Select(p => new FileEdit(p, byPath[p]))];
     }
 
+    /// <summary>Whether a <c>WorkspaceEdit</c> creates, renames or deletes a file, which TuiCode doesn't do.</summary>
+    public static bool ChangesFiles(JsonNode? edit) =>
+        edit?["documentChanges"] is JsonArray changes && changes.OfType<JsonObject>().Any(c => c["kind"] is not null);
+
     private static TextEdit Range(JsonObject range) => new(
         range["start"]?["line"]?.GetValue<int>() ?? 0,
         range["start"]?["character"]?.GetValue<int>() ?? 0,

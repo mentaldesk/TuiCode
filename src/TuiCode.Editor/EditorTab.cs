@@ -670,6 +670,18 @@ public sealed class EditorTab : FrameView
         }
     }
 
+    /// <summary>The primary caret's selection from its start to its end, or the cursor at both ends, with columns in UTF-16 chars.</summary>
+    public ((int Row, int Character) Start, (int Row, int Character) End) SelectionSpan
+    {
+        get
+        {
+            var caret = new System.Drawing.Point(_text.CurrentColumn, _text.CurrentRow);
+            var anchor = _text.HasSelection ? _text.SelectionAnchor : caret;
+            var (start, end) = anchor.Y < caret.Y || (anchor.Y == caret.Y && anchor.X <= caret.X) ? (anchor, caret) : (caret, anchor);
+            return ((start.Y, ToCharColumn(start.Y, start.X)), (end.Y, ToCharColumn(end.Y, end.X)));
+        }
+    }
+
     /// <summary>
     /// Start of the selection, or the cursor when nothing is selected — with the column in UTF-16 chars,
     /// comparable with <see cref="TextMatch"/> positions.

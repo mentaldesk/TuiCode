@@ -93,6 +93,24 @@ internal sealed partial class FakeLanguageServer : ILanguageServerLauncher
     /// <summary>Holds the first completion request until it's set, while answering the rest.</summary>
     public ManualResetEventSlim? HoldFirstCompletion { get; set; }
 
+    /// <summary>The <c>codeActionProvider</c> capability it answers initialize with; null leaves it out.</summary>
+    public JsonNode? CodeActionProvider { get; set; } = new JsonObject();
+
+    /// <summary>The commands it lists in <c>executeCommandProvider</c>.</summary>
+    public string[] Commands { get; set; } = [];
+
+    /// <summary>What textDocument/codeAction answers, given its params; null answers null.</summary>
+    public Func<JsonNode, JsonNode?>? CodeActions { get; set; }
+
+    /// <summary>What codeAction/resolve answers, given the action.</summary>
+    public Func<JsonNode, JsonNode?>? ResolveCodeAction { get; set; }
+
+    /// <summary>Runs workspace/executeCommand, given the server, so it can ask the client to apply edits; answers what it returns.</summary>
+    public Func<InProcessServer, JsonNode, Task<JsonNode?>>? ExecuteCommand { get; set; }
+
+    /// <summary>Holds the first codeAction request until it's set, while answering the rest.</summary>
+    public ManualResetEventSlim? HoldFirstCodeActions { get; set; }
+
     /// <summary>Every workspace/symbol query asked, in order.</summary>
     public ConcurrentQueue<string> SymbolQueries { get; } = new();
 
@@ -166,6 +184,20 @@ internal sealed partial class FakeLanguageServer : ILanguageServerLauncher
                     })
                     : Task.FromResult(Answer(server, method, parameters));
         }
+        if (ExecuteCommand is { } execute || HoldFirstCodeActions is not null)
+        {
+            var first = 0;
+            server.Connection.AsyncRequestHandler = (method, parameters) => method switch
+            {
+                "workspace/executeCommand" when ExecuteCommand is { } run => Executed(run, server, parameters!),
+                "textDocument/codeAction" when HoldFirstCodeActions is { } hold && Interlocked.Exchange(ref first, 1) == 0 => Task.Run(() =>
+                {
+                    hold.Wait(TimeSpan.FromSeconds(30));
+                    return Answer(server, method, parameters);
+                }),
+                _ => Task.FromResult(Answer(server, method, parameters)),
+            };
+        }
         server.Connection.NotificationReceived += (method, parameters) => OnNotification(server, method, parameters);
         server.Connection.Start();
         Servers.Add(server);
@@ -173,6 +205,12 @@ internal sealed partial class FakeLanguageServer : ILanguageServerLauncher
     }
 
     public void FinishLoading() => Progress(Current, "end");
+
+    private Task<JsonNode?> Executed(Func<InProcessServer, JsonNode, Task<JsonNode?>> run, InProcessServer server, JsonNode parameters)
+    {
+        _received.Enqueue(("workspace/executeCommand", parameters.DeepClone()));
+        return run(server, parameters);
+    }
 
     /// <summary>The server reports <paramref name="diagnostics"/> for <paramref name="path"/>, replacing what it said before.</summary>
     public void Publish(string path, params JsonObject[] diagnostics) => PublishUri(LspLocations.ToUri(path), diagnostics);
@@ -218,6 +256,8 @@ internal sealed partial class FakeLanguageServer : ILanguageServerLauncher
             "textDocument/hover" => HoverAt(parameters!),
             "csharp/metadata" => Metadata(parameters!),
             "textDocument/completion" => Complete?.Invoke(parameters!),
+            "textDocument/codeAction" => CodeActions?.Invoke(parameters!),
+            "codeAction/resolve" => ResolveCodeAction?.Invoke(parameters!),
             _ => null,
         };
     }
@@ -312,6 +352,9 @@ internal sealed partial class FakeLanguageServer : ILanguageServerLauncher
         };
         if (FindsImplementations) capabilities["implementationProvider"] = new JsonObject();
         if (RenameProvider is { } rename) capabilities["renameProvider"] = rename.DeepClone();
+        if (CodeActionProvider is { } codeActions) capabilities["codeActionProvider"] = codeActions.DeepClone();
+        if (Commands.Length > 0)
+            capabilities["executeCommandProvider"] = new JsonObject { ["commands"] = new JsonArray([.. Commands.Select(c => (JsonNode)c)]) };
         var result = new JsonObject { ["capabilities"] = capabilities };
         if (ServerName is not null) result["serverInfo"] = new JsonObject { ["name"] = ServerName };
         return result;

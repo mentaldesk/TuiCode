@@ -788,6 +788,7 @@ public sealed partial class WorkbenchHost : IDisposable
         _commands.Register(CommandIds.ShowCompletions, "Show completions", ShowCompletions, CommandScope.Editor, FileOpen);
         _commands.Register(CommandIds.FindUsages, "Find usages", FindUsages, CommandScope.Editor, FileOpen);
         _commands.Register(CommandIds.RenameSymbol, "Rename symbol", RenameSymbol, CommandScope.Editor, FileOpen);
+        _commands.Register(CommandIds.QuickFix, "Quick fix", ShowQuickFixes, CommandScope.Editor, FileOpen);
         // Global and ungated, so with no agent installed it can say so (#566).
         _commands.Register(CommandIds.AiAssistance, "AI assistance", AskAssistant, CommandScope.Global, null,
             () => _workbench.IsAssistantShowing ? "Hide AI assistance" : "Show AI assistance");
@@ -1166,6 +1167,7 @@ public sealed partial class WorkbenchHost : IDisposable
         keybindings.Bind("Ctrl+G T", CommandIds.GoToType);
         keybindings.Bind("Ctrl+G I", CommandIds.GoToImplementation);
         keybindings.Bind("Ctrl+G Q", CommandIds.QuickInfo);
+        keybindings.Bind("Ctrl+.", CommandIds.QuickFix);
         keybindings.Bind("Ctrl+G U", CommandIds.FindUsages);
         keybindings.Bind("Enter", CommandIds.AssistantSend);
         keybindings.Bind("Ctrl+H", CommandIds.AssistantStop);
@@ -1581,7 +1583,7 @@ public sealed partial class WorkbenchHost : IDisposable
     {
         var scope = _commands.ScopeOf(id);
         return (scope == CommandScope.Global || scope == FocusService.ScopeOf(region)) && _commands.IsEnabled(id)
-            && (id is not (CommandIds.GoToDefinition or CommandIds.GoToImplementation or CommandIds.QuickInfo or CommandIds.ShowCompletions or CommandIds.FindUsages or CommandIds.RenameSymbol) || ActiveLanguageServer() is { State: LanguageServerState.Ready });
+            && (id is not (CommandIds.GoToDefinition or CommandIds.GoToImplementation or CommandIds.QuickInfo or CommandIds.ShowCompletions or CommandIds.FindUsages or CommandIds.RenameSymbol or CommandIds.QuickFix) || ActiveLanguageServer() is { State: LanguageServerState.Ready });
     }
 
     private LanguageServer? ActiveLanguageServer() =>
@@ -2129,9 +2131,7 @@ public sealed partial class WorkbenchHost : IDisposable
             if (asking) return;
             asking = true;
             _workbench.Languages!.Flush();
-            var openText = _workbench.Editor.Groups.Tabs
-                .GroupBy(t => t.File.FullName, LspLocations.PathComparer)
-                .ToDictionary(g => g.Key, g => string.Join('\n', g.First().Lines), LspLocations.PathComparer);
+            var openText = OpenText();
             server.RenameAsync(at.Path, at.Row, at.Character, newName).ContinueWith(answer => _app.Invoke(() =>
             {
                 asking = false;

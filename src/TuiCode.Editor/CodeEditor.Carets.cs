@@ -158,14 +158,16 @@ internal sealed partial class CodeEditor
     }
 
     /// <summary>Replaces <paramref name="count"/> lines from <paramref name="start"/> with <paramref name="lines"/>, as one undo step.</summary>
+    /// <summary>Replaces the lines as one undo step, keeping a caret below them on the same code.</summary>
     public void ReplaceLines(int start, int count, IReadOnlyList<string> lines)
     {
         if (Refused()) return;
         var carets = Carets;
+        var shift = lines.Count - count;
         Edit(() =>
         {
             ReplaceLineRange(start, count, [.. lines]);
-            return carets;
+            return [.. carets.Select(c => c.Start.Y >= start + count ? Shift(c, shift) : c)];
         });
     }
 
