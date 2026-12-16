@@ -422,7 +422,7 @@ public sealed partial class WorkbenchHost
             _workbench.StatusBar.ShowMessage("Comment on a line of code, or on a flag");
             return;
         }
-        if (line is not { } at || !tab.Files.TryGetValue(path, out var diff) || diff.IsDeleted)
+        if (line is not { } at || Commentable(tab, path) is not { } diff)
         {
             _workbench.StatusBar.ShowMessage("Comment on a line this branch keeps: GitHub can't take one on a removed line");
             return;
@@ -451,6 +451,10 @@ public sealed partial class WorkbenchHost
     private BranchReview? WalkthroughReview() =>
         _walk is { } walk && _workbench.Sidebar.Review.Review is { } review && review.MergeBase == walk.Review.MergeBase ? review : null;
 
+    /// <summary>The diff of <paramref name="path"/>, when the branch changes and keeps it, so GitHub takes a comment on it.</summary>
+    private static FileDiff? Commentable(WalkthroughTab tab, string path) =>
+        tab.Files.TryGetValue(path, out var diff) && !diff.IsDeleted ? diff : null;
+
     private void CopyFromWalkthrough(WalkthroughTab tab)
     {
         var copy = tab.Copy;
@@ -466,8 +470,9 @@ public sealed partial class WorkbenchHost
             PageCopyKind.Title => "the title",
             _ => null,
         };
-        var hint = copy.Kind == PageCopyKind.Flag && WalkthroughReview() is { PullRequest: { } pullRequest }
-            ? $"  •  {CommandMnemonics.For(CommandIds.CreateComment)} comments it on #{pullRequest.Number}"
+        var hint = copy.Kind == PageCopyKind.Flag && tab.Current is { Flag: { } flag } && Commentable(tab, flag.Path) is not null
+            && WalkthroughReview() is { PullRequest: { } pullRequest }
+            ?$"  •  {CommandMnemonics.For(CommandIds.CreateComment)} comments it on #{pullRequest.Number}"
             : string.Empty;
         _workbench.ShowCopy(CopyToClipboard(copy.Text), what, hint);
     }
