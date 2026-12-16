@@ -400,8 +400,7 @@ public sealed partial class WorkbenchHost
             OpenWalkthroughComment(draft.Path, draft.Line, draft);
             return;
         }
-        if (_walk is not { } walk || _workbench.Sidebar.Review.Review is not { PullRequest: { } pullRequest } review
-            || review.MergeBase != walk.Review.MergeBase)
+        if (WalkthroughReview() is not { PullRequest: { } pullRequest } review)
         {
             _workbench.StatusBar.ShowMessage("This branch has no pull request to comment on");
             return;
@@ -446,6 +445,31 @@ public sealed partial class WorkbenchHost
             OpenDrafts(review);
             OpenWalkthroughComment(path, at, null, start, first);
         });
+    }
+
+    /// <summary>The Review tab's review, while it's of the walkthrough's branch.</summary>
+    private BranchReview? WalkthroughReview() =>
+        _walk is { } walk && _workbench.Sidebar.Review.Review is { } review && review.MergeBase == walk.Review.MergeBase ? review : null;
+
+    private void CopyFromWalkthrough(WalkthroughTab tab)
+    {
+        var copy = tab.Copy;
+        if (copy.Text.Length == 0)
+        {
+            _workbench.StatusBar.ShowMessage("Nothing to copy on this row");
+            return;
+        }
+        var what = copy.Kind switch
+        {
+            PageCopyKind.Flag => "the flag",
+            PageCopyKind.Note => "the note",
+            PageCopyKind.Title => "the title",
+            _ => null,
+        };
+        var hint = copy.Kind == PageCopyKind.Flag && WalkthroughReview() is { PullRequest: { } pullRequest }
+            ? $"  •  {CommandMnemonics.For(CommandIds.CreateComment)} comments it on #{pullRequest.Number}"
+            : string.Empty;
+        _workbench.ShowCopy(CopyToClipboard(copy.Text), what, hint);
     }
 
     private void OpenWalkthroughComment(string path, int line, DraftComment? draft, string? start = null, int? first = null)
@@ -562,7 +586,7 @@ public sealed partial class WorkbenchHost
         new("↑ ↓ PgUp PgDn", "Move through the stop"),
         .. KeyRowOf(CommandIds.FindInFile, "Find in the walkthrough"),
         .. KeyRowOf(CommandIds.CreateComment, "Comment on the selected lines or this one, or reply to the thread"),
-        .. SelectionHelp(),
+        .. SelectionHelp("Copy the selected lines, or this row's flag, note or line"),
         .. KeyRowOf(CommandIds.CloseActiveEditor, "Close the walkthrough"),
     ]);
 
