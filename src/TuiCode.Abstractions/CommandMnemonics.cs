@@ -116,6 +116,7 @@ public static class CommandMnemonics
             [CommandIds.GoToDefinition] = "gd",
             [CommandIds.GoToImplementation] = "gi",
             [CommandIds.QuickInfo] = "qi",
+            [CommandIds.QuickFix] = "qf",
             [CommandIds.ShowCompletions] = "sc",
             [CommandIds.FindUsages] = "gu",
             [CommandIds.AiAssistance] = "ai",

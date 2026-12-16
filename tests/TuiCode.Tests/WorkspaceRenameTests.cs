@@ -53,6 +53,26 @@ public class WorkspaceRenameTests
     }
 
     [Fact]
+    public void Apply_keeps_the_caret_on_the_same_code_when_lines_are_added_above_it()
+    {
+        _fs.AddFile("/work/A.cs", new MockFileData("using System;\n\nclass A\n{\n    object Read() => JsonSerializer.Deserialize(json);\n}\n"));
+        using var tab = new EditorTab(_fs.FileInfo.New("/work/A.cs"));
+        tab.MoveCursor(4, 21);
+        var rename = Plan(tab, [new(1, 0, 1, 0, "using System.Text.Json;\n")]);
+
+        rename.Apply([tab], _fs);
+
+        Assert.Equal("using System.Text.Json;", tab.Lines[1]);
+        Assert.Equal((5, 21), (tab.CursorRow, tab.CursorColumn));
+        Assert.StartsWith("JsonSerializer", tab.Lines[5][21..]);
+
+        tab.SubViews.OfType<CodeEditor>().Single().Undo();
+
+        Assert.Equal((4, 21), (tab.CursorRow, tab.CursorColumn));
+        Assert.Equal(6, tab.Lines.Count - 1);
+    }
+
+    [Fact]
     public void Apply_leaves_a_tab_edited_since_the_server_was_asked_alone()
     {
         _fs.AddFile("/work/A.cs", new MockFileData("int Sum;"));

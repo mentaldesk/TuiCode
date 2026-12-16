@@ -463,6 +463,13 @@ public sealed class EditorTab : FrameView
     /// <summary>Where the text shows on screen, less the gutter and scroll bars.</summary>
     public System.Drawing.Rectangle TextOnScreen => _text.ViewportToScreen(new System.Drawing.Rectangle(System.Drawing.Point.Empty, _text.Viewport.Size));
 
+    /// <inheritdoc cref="CodeEditor.Covered"/>
+    public System.Drawing.Rectangle? Covered
+    {
+        get => _text.Covered;
+        set => _text.Covered = value;
+    }
+
     public int VisibleRows => _text.Viewport.Height;
 
     /// <summary>
@@ -667,6 +674,18 @@ public sealed class EditorTab : FrameView
             var (start, end) = anchor.Y < caret.Y || (anchor.Y == caret.Y && anchor.X <= caret.X) ? (anchor, caret) : (caret, anchor);
             var last = end.X == 0 && end.Y > start.Y ? end.Y - 1 : end.Y;
             return (start.Y, last);
+        }
+    }
+
+    /// <summary>The primary caret's selection from its start to its end, or the cursor at both ends, with columns in UTF-16 chars.</summary>
+    public ((int Row, int Character) Start, (int Row, int Character) End) SelectionSpan
+    {
+        get
+        {
+            var caret = new System.Drawing.Point(_text.CurrentColumn, _text.CurrentRow);
+            var anchor = _text.HasSelection ? _text.SelectionAnchor : caret;
+            var (start, end) = anchor.Y < caret.Y || (anchor.Y == caret.Y && anchor.X <= caret.X) ? (anchor, caret) : (caret, anchor);
+            return ((start.Y, ToCharColumn(start.Y, start.X)), (end.Y, ToCharColumn(end.Y, end.X)));
         }
     }
 

@@ -12,15 +12,19 @@ namespace TuiCode.Workbench.Services;
 internal sealed class KeyCaptureScope : IKeybindingService
 {
     private readonly Action<Key> _onKey;
+    private readonly Func<Key, bool>? _passes;
 
-    public KeyCaptureScope(Action<Key> onKey)
+    /// <param name="passes">Keys it leaves to Terminal.Gui, such as a menu's arrows; every other key is captured.</param>
+    public KeyCaptureScope(Action<Key> onKey, Func<Key, bool>? passes = null)
     {
         ArgumentNullException.ThrowIfNull(onKey);
         _onKey = onKey;
+        _passes = passes;
     }
 
     public KeyHandlingResult Handle(Key key)
     {
+        if (_passes?.Invoke(key) == true) return KeyHandlingResult.Pass;
         _onKey(key);
         return KeyHandlingResult.Consumed;
     }

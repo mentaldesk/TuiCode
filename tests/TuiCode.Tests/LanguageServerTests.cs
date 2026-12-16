@@ -201,7 +201,167 @@ public class LanguageServerTests
 
         Assert.True(capabilities["textDocument"]!["rename"]!["prepareSupport"]!.GetValue<bool>());
         Assert.True(capabilities["workspace"]!["workspaceEdit"]!["documentChanges"]!.GetValue<bool>());
-        Assert.Null(capabilities["workspace"]!["workspaceEdit"]!["resourceOperations"]);
+        Assert.Empty(capabilities["workspace"]!["workspaceEdit"]!["resourceOperations"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task It_tells_the_server_it_takes_code_actions_it_can_resolve_and_edits_it_sends_back()
+    {
+        using var server = Server();
+        var ready = Reached(server, LanguageServerState.Ready);
+        server.Start();
+        await ready.WaitAsync(Timeout);
+
+        var capabilities = _fake.Received("initialize").Single()!["capabilities"]!;
+        var codeAction = capabilities["textDocument"]!["codeAction"]!;
+
+        Assert.Equal(
+            ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"],
+            codeAction["codeActionLiteralSupport"]!["codeActionKind"]!["valueSet"]!.AsArray().Select(k => k!.GetValue<string>()));
+        Assert.True(codeAction["isPreferredSupport"]!.GetValue<bool>());
+        Assert.True(codeAction["dataSupport"]!.GetValue<bool>());
+        Assert.Equal(["edit"], codeAction["resolveSupport"]!["properties"]!.AsArray().Select(p => p!.GetValue<string>()));
+        Assert.True(capabilities["workspace"]!["applyEdit"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Fixes_are_asked_for_the_range_with_the_problems_touching_it_as_the_server_sent_them()
+    {
+        var under = Error();
+        under["data"] = new JsonObject { ["id"] = 42 };
+        var elsewhere = Error();
+        elsewhere["range"]!["start"]!["line"] = 3;
+        elsewhere["range"]!["end"]!["line"] = 3;
+        _fake.CodeActions = _ => new JsonArray(
+            new JsonObject { ["title"] = "Extract", ["kind"] = "refactor", ["edit"] = new JsonObject() },
+            new JsonObject { ["title"] = "Add using", ["kind"] = "quickfix", ["edit"] = new JsonObject() });
+        using var server = await Started("class Widget { nam }");
+        var reported = new TaskCompletionSource();
+        server.ProblemsReported += (_, _) => reported.TrySetResult();
+        _fake.Publish(Widget, under, elsewhere);
+        await reported.Task.WaitAsync(Timeout);
+
+        var fixes = await server.FixesAsync(Widget, 0, 16, 0, 18);
+
+        Assert.True(server.OffersFixes);
+        Assert.Equal(["Add using", "Extract"], fixes.Select(f => f.Title));
+        var asked = _fake.Received("textDocument/codeAction").Single()!;
+        Assert.Equal(16, asked["range"]!["start"]!["character"]!.GetValue<int>());
+        Assert.Equal(18, asked["range"]!["end"]!["character"]!.GetValue<int>());
+        Assert.Equal(new JsonArray(under.DeepClone()).ToJsonString(), asked["context"]!["diagnostics"]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task A_server_without_codeActionProvider_offers_no_fixes()
+    {
+        _fake.CodeActionProvider = null;
+        using var server = await Started("class Widget { }");
+
+        Assert.False(server.OffersFixes);
+    }
+
+    [Fact]
+    public async Task A_fix_with_an_edit_is_applied_as_it_is()
+    {
+        _fake.CodeActionProvider = new JsonObject { ["resolveProvider"] = true };
+        using var server = await Started("class Widget { }");
+        var fix = new CodeFix("Add", true, false, new JsonObject { ["title"] = "Add", ["edit"] = Edit("added") });
+        var applied = new List<string>();
+
+        await server.ApplyFixAsync(fix, edit => Applied(applied, edit));
+
+        Assert.Equal([Edit("added").ToJsonString()], applied);
+        Assert.Empty(_fake.Received("codeAction/resolve"));
+    }
+
+    [Fact]
+    public async Task A_fix_without_an_edit_is_resolved_then_its_command_run_whose_edits_come_back_through_the_same_path()
+    {
+        _fake.CodeActionProvider = new JsonObject { ["resolveProvider"] = true };
+        _fake.Commands = ["fake.implement"];
+        _fake.ResolveCodeAction = action =>
+        {
+            var resolved = action.DeepClone().AsObject();
+            resolved["edit"] = Edit("resolved");
+            resolved["command"] = new JsonObject { ["title"] = "Implement", ["command"] = "fake.implement", ["arguments"] = new JsonArray(1) };
+            return resolved;
+        };
+        JsonNode? answered = null;
+        _fake.ExecuteCommand = async (process, _) =>
+        {
+            answered = await process.Connection.RequestAsync("workspace/applyEdit", new JsonObject { ["edit"] = Edit("from the command") });
+            return null;
+        };
+        using var server = await Started("class Widget { }");
+        var fix = new CodeFix("Implement", true, false, new JsonObject { ["title"] = "Implement", ["data"] = new JsonObject { ["id"] = 1 } });
+        var applied = new List<string>();
+
+        await server.ApplyFixAsync(fix, edit => Applied(applied, edit));
+
+        Assert.Equal([Edit("resolved").ToJsonString(), Edit("from the command").ToJsonString()], applied);
+        Assert.Equal(1, _fake.Received("codeAction/resolve").Single()!["data"]!["id"]!.GetValue<int>());
+        var executed = _fake.Received("workspace/executeCommand").Single()!;
+        Assert.Equal("fake.implement", executed["command"]!.GetValue<string>());
+        Assert.Equal("[1]", executed["arguments"]!.ToJsonString());
+        Assert.True(answered!["applied"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task An_edit_the_client_refuses_is_answered_with_why_and_stops_the_fix()
+    {
+        _fake.Commands = ["fake.fix"];
+        JsonNode? answered = null;
+        _fake.ExecuteCommand = async (process, _) =>
+        {
+            answered = await process.Connection.RequestAsync("workspace/applyEdit", new JsonObject { ["edit"] = Edit("x") });
+            return null;
+        };
+        using var server = await Started("class Widget { }");
+        var bare = new CodeFix("Fix", false, false, new JsonObject { ["title"] = "Fix", ["command"] = "fake.fix" });
+        var withEdit = new CodeFix("Fix", false, false, new JsonObject
+        {
+            ["title"] = "Fix", ["edit"] = Edit("first"), ["command"] = new JsonObject { ["title"] = "Fix", ["command"] = "fake.fix" },
+        });
+
+        await server.ApplyFixAsync(bare, _ => Task.FromResult(new EditAnswer(false, "Cancelled")));
+        await server.ApplyFixAsync(withEdit, _ => Task.FromResult(new EditAnswer(false, "Cancelled")));
+
+        Assert.False(answered!["applied"]!.GetValue<bool>());
+        Assert.Equal("Cancelled", answered["failureReason"]!.GetValue<string>());
+        Assert.Single(_fake.Received("workspace/executeCommand"));
+    }
+
+    [Fact]
+    public async Task An_edit_the_server_sends_outside_a_fix_is_refused()
+    {
+        using var server = await Started("class Widget { }");
+
+        var answered = await _fake.Current.Connection.RequestAsync("workspace/applyEdit", new JsonObject { ["edit"] = Edit("x") }).WaitAsync(Timeout);
+
+        Assert.False(answered!["applied"]!.GetValue<bool>());
+        Assert.NotNull(answered["failureReason"]);
+    }
+
+    private static JsonObject Edit(string text) => new()
+    {
+        ["changes"] = new JsonObject
+        {
+            [LspLocations.ToUri(Widget)] = new JsonArray(new JsonObject
+            {
+                ["range"] = new JsonObject
+                {
+                    ["start"] = new JsonObject { ["line"] = 0, ["character"] = 0 },
+                    ["end"] = new JsonObject { ["line"] = 0, ["character"] = 0 },
+                },
+                ["newText"] = text,
+            }),
+        },
+    };
+
+    private static Task<EditAnswer> Applied(List<string> applied, JsonNode? edit)
+    {
+        lock (applied) applied.Add(edit!.ToJsonString());
+        return Task.FromResult(new EditAnswer(true));
     }
 
     [Fact]

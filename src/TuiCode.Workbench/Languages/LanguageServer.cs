@@ -19,6 +19,9 @@ public sealed record LanguageServerSpec(string LanguageId, string Name, string C
         : $"No {Name} language server. Install: {Install}";
 }
 
+/// <summary>What TuiCode answers a server's <c>workspace/applyEdit</c>: whether it made the edit, and why not.</summary>
+public readonly record struct EditAnswer(bool Applied, string? Reason = null);
+
 public enum LanguageServerState
 {
     Loading,
@@ -44,6 +47,10 @@ public sealed class LanguageServer : IDisposable
     private JsonNode? _renameProvider;
     private IReadOnlySet<string> _triggerCharacters = new HashSet<string>();
     private bool _resolvesCompletions;
+    private JsonNode? _codeActionProvider;
+    private IReadOnlySet<string> _commands = new HashSet<string>();
+    private readonly Dictionary<string, JsonArray> _diagnostics = new(LspLocations.PathComparer);
+    private Func<JsonNode?, Task<EditAnswer>>? _applyEdit;
 
     public LanguageServer(LanguageServerSpec spec, string root, ILanguageServerLauncher launcher, Action<Action> post)
     {
@@ -88,7 +95,8 @@ public sealed class LanguageServer : IDisposable
         }
         var connection = new JsonRpcConnection(process.Output, process.Input)
         {
-            RequestHandler = AnswerServer,
+            AsyncRequestHandler = (method, parameters) =>
+                method == "workspace/applyEdit" ? ApplyEditAsync(parameters) : Task.FromResult(AnswerServer(method, parameters)),
         };
         connection.NotificationReceived += OnNotification;
         lock (_gate)
@@ -112,6 +120,10 @@ public sealed class LanguageServer : IDisposable
                 _renameProvider = initialized?["capabilities"]?["renameProvider"]?.DeepClone();
                 _triggerCharacters = LspCompletion.TriggerCharacters(initialized?["capabilities"]);
                 _resolvesCompletions = initialized?["capabilities"]?["completionProvider"]?["resolveProvider"]?.GetValueKind() == JsonValueKind.True;
+                _codeActionProvider = initialized?["capabilities"]?["codeActionProvider"]?.DeepClone();
+                _commands = (initialized?["capabilities"]?["executeCommandProvider"]?["commands"] as JsonArray ?? [])
+                    .Select(c => c is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null)
+                    .OfType<string>().ToHashSet(StringComparer.Ordinal);
             }
             if (KnownLanguageServers.WithCommand(Spec.LanguageId, Spec.Command) is null
                 && initialized?["serverInfo"]?["name"]?.GetValue<string>() is { Length: > 0 } name)
@@ -155,7 +167,9 @@ public sealed class LanguageServer : IDisposable
                 ["workspace"] = new JsonObject
                 {
                     ["workspaceFolders"] = true,
-                    ["workspaceEdit"] = new JsonObject { ["documentChanges"] = true },
+                    ["applyEdit"] = true,
+                    ["workspaceEdit"] = new JsonObject { ["documentChanges"] = true, ["resourceOperations"] = new JsonArray() },
+                    ["executeCommand"] = new JsonObject(),
                     ["configuration"] = true,
                     ["symbol"] = new JsonObject
                     {
@@ -171,6 +185,16 @@ public sealed class LanguageServer : IDisposable
                     ["documentSymbol"] = new JsonObject { ["hierarchicalDocumentSymbolSupport"] = true },
                     ["hover"] = new JsonObject { ["contentFormat"] = new JsonArray("markdown", "plaintext") },
                     ["rename"] = new JsonObject { ["prepareSupport"] = true },
+                    ["codeAction"] = new JsonObject
+                    {
+                        ["codeActionLiteralSupport"] = new JsonObject
+                        {
+                            ["codeActionKind"] = new JsonObject { ["valueSet"] = new JsonArray([.. LspCodeActions.Kinds.Select(k => (JsonNode)k)]) },
+                        },
+                        ["isPreferredSupport"] = true,
+                        ["dataSupport"] = true,
+                        ["resolveSupport"] = new JsonObject { ["properties"] = new JsonArray("edit") },
+                    },
                     ["completion"] = new JsonObject
                     {
                         ["completionItem"] = new JsonObject { ["snippetSupport"] = false, ["insertReplaceSupport"] = true },
@@ -198,7 +222,7 @@ public sealed class LanguageServer : IDisposable
     {
         if (method == "textDocument/publishDiagnostics")
         {
-            Reported(LspDiagnostics.Parse(parameters));
+            Reported(LspDiagnostics.Parse(parameters), parameters?["diagnostics"] as JsonArray);
             return;
         }
         if (method != "$/progress" || parameters?["token"] is not { } token) return;
@@ -212,9 +236,10 @@ public sealed class LanguageServer : IDisposable
         UpdateReadiness();
     }
 
-    private void Reported(FileProblems? problems)
+    private void Reported(FileProblems? problems, JsonArray? diagnostics)
     {
         if (problems is null || !IsOpen(problems.Path)) return;
+        lock (_gate) _diagnostics[problems.Path] = (JsonArray?)diagnostics?.DeepClone() ?? [];
         _post(() => ProblemsReported?.Invoke(this, problems));
     }
 
@@ -286,6 +311,7 @@ public sealed class LanguageServer : IDisposable
         lock (_gate)
         {
             if (_aliases.ContainsKey(path)) return;
+            _diagnostics.Remove(path);
             if (!_documents.Remove(uri) || !_initialized) return;
             _connection?.Notify("textDocument/didClose", new JsonObject
             {
@@ -401,6 +427,83 @@ public sealed class LanguageServer : IDisposable
         var parameters = Position(path, line, character);
         parameters["newName"] = newName;
         return LspRename.ParseWorkspaceEdit(await RequestAsync("textDocument/rename", parameters).ConfigureAwait(false));
+    }
+
+    /// <summary>Whether the server said it offers code actions.</summary>
+    public bool OffersFixes
+    {
+        get { lock (_gate) return _codeActionProvider is JsonObject || _codeActionProvider?.GetValueKind() == JsonValueKind.True; }
+    }
+
+    private bool ResolvesFixes
+    {
+        get { lock (_gate) return (_codeActionProvider as JsonObject)?["resolveProvider"]?.GetValueKind() == JsonValueKind.True; }
+    }
+
+    private IReadOnlySet<string> Commands
+    {
+        get { lock (_gate) return _commands; }
+    }
+
+    /// <summary>The fixes and refactorings for the range, in UTF-16 columns, passing the problems that touch it as the server sent them.</summary>
+    public async Task<IReadOnlyList<CodeFix>> FixesAsync(string path, int startLine, int startCharacter, int endLine, int endCharacter)
+    {
+        JsonArray? known;
+        lock (_gate) known = _diagnostics.GetValueOrDefault(path);
+        var diagnostics = LspCodeActions.Overlapping(known, startLine, startCharacter, endLine, endCharacter);
+        var atProblem = diagnostics.Count > 0;
+        var result = await RequestAsync("textDocument/codeAction", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = UriOf(path) },
+            ["range"] = new JsonObject
+            {
+                ["start"] = new JsonObject { ["line"] = startLine, ["character"] = startCharacter },
+                ["end"] = new JsonObject { ["line"] = endLine, ["character"] = endCharacter },
+            },
+            ["context"] = new JsonObject
+            {
+                ["diagnostics"] = diagnostics,
+                ["triggerKind"] = 1,
+            },
+        }).ConfigureAwait(false);
+        return LspCodeActions.Parse(result, Commands, ResolvesFixes, atProblem);
+    }
+
+    /// <summary>
+    /// Applies <paramref name="fix"/>: its edit, else the one <c>codeAction/resolve</c> fills in, through <paramref name="applyEdit"/>,
+    /// then its command if the server runs it, during which the server's own <c>workspace/applyEdit</c>s go through <paramref name="applyEdit"/> too.
+    /// </summary>
+    public async Task ApplyFixAsync(CodeFix fix, Func<JsonNode?, Task<EditAnswer>> applyEdit)
+    {
+        var action = fix.Action;
+        if (!fix.IsCommand && action["edit"] is null && ResolvesFixes
+            && await RequestAsync("codeAction/resolve", (JsonObject)action.DeepClone()).ConfigureAwait(false) is JsonObject resolved)
+            action = resolved;
+        if (action["edit"] is JsonObject edit && !(await applyEdit(edit).ConfigureAwait(false)).Applied) return;
+        if (LspCodeActions.ServerCommand(action, Commands) is not { } command) return;
+        lock (_gate) _applyEdit = applyEdit;
+        try
+        {
+            var parameters = new JsonObject { ["command"] = command["command"]!.DeepClone() };
+            if (command["arguments"] is JsonArray arguments) parameters["arguments"] = arguments.DeepClone();
+            await RequestAsync("workspace/executeCommand", parameters).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate) _applyEdit = null;
+        }
+    }
+
+    private async Task<JsonNode?> ApplyEditAsync(JsonNode? parameters)
+    {
+        Func<JsonNode?, Task<EditAnswer>>? apply;
+        lock (_gate) apply = _applyEdit;
+        var answer = apply is null
+            ? new EditAnswer(false, "TuiCode applies a server's edits only for a fix chosen from Quick fix")
+            : await apply(parameters?["edit"]).ConfigureAwait(false);
+        var result = new JsonObject { ["applied"] = answer.Applied };
+        if (!answer.Applied) result["failureReason"] = answer.Reason ?? "Not applied";
+        return result;
     }
 
     /// <summary>Tells the server that files it doesn't have open changed on disk.</summary>
