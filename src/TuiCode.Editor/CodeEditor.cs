@@ -660,10 +660,21 @@ internal sealed partial class CodeEditor : TextEditor
     /// <summary>The primary caret's screen cell, or null while it's out of view.</summary>
     public Point? CaretOnScreen => ViewportPosition(new Caret(InsertionPoint)) is { } point ? ViewportToScreen(point) : null;
 
+    /// <summary>Part of the screen something is drawn over, such as a menu, where the terminal cursor is hidden.</summary>
+    public System.Drawing.Rectangle? Covered
+    {
+        get;
+        set
+        {
+            field = value;
+            SetNeedsDraw();
+        }
+    }
+
     // Editor places the cursor only in its own draw, which this replaces.
     private void PlaceCursor()
     {
-        if (!CanFocus || !Enabled || ViewportPosition(new Caret(InsertionPoint)) is not { } point)
+        if (!CanFocus || !Enabled || ViewportPosition(new Caret(InsertionPoint)) is not { } point || Covered?.Contains(ViewportToScreen(point)) == true)
         {
             Cursor = Cursor with { Position = null };
             return;

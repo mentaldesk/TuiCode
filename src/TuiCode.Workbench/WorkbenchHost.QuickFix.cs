@@ -20,11 +20,11 @@ public sealed partial class WorkbenchHost
     /// <summary>The Quick fix menu while it's open.</summary>
     internal PopoverMenu? QuickFixMenu { get; private set; }
 
-    private sealed class FixRun(string title, IFileSystem fileSystem, IReadOnlyDictionary<string, string> openText)
+    private sealed class FixRun(string title, IFileSystem fileSystem, Dictionary<string, string> openText)
     {
         public string Title { get; } = $"\"{title}\"";
         public IFileSystem FileSystem { get; } = fileSystem;
-        public IReadOnlyDictionary<string, string> OpenText { get; } = openText;
+        public Dictionary<string, string> OpenText { get; } = openText;
         public HashSet<string> Changed { get; } = new(LspLocations.PathComparer);
         public List<string> Skipped { get; } = [];
         public bool ChangesFiles { get; set; }
@@ -69,14 +69,18 @@ public sealed partial class WorkbenchHost
         .GroupBy(t => t.File.FullName, LspLocations.PathComparer)
         .ToDictionary(g => g.Key, g => string.Join('\n', g.First().Lines), LspLocations.PathComparer);
 
-    private void OpenQuickFixes(EditorTab tab, LanguageServer server, IReadOnlyList<CodeFix> fixes, IReadOnlyDictionary<string, string> openText)
+    private void OpenQuickFixes(EditorTab tab, LanguageServer server, IReadOnlyList<CodeFix> fixes, Dictionary<string, string> openText)
     {
         if (QuickFixMenu is not null || _workbench.HasDialog || _menu.IsOpen || _focus.Region != FocusRegion.Editor
             || tab.CaretOnScreen is not { } caret || _app.Popovers is not { } popovers) return;
         var text = tab.TextOnScreen;
-        var room = Math.Max(text.Bottom - caret.Y - 1, caret.Y - text.Top);
+        var (rows, more) = QuickFixes.Rows(fixes, text.Height);
+        var titles = QuickFixes.Titles([.. rows.OfType<CodeFix>().Select(f => f.Title)], Math.Max(text.Width - 6, 10));
+        var shown = 0;
         CodeFix? chosen = null;
-        var menu = new PopoverMenu(QuickFixes.Rows(fixes, room).Select(fix => fix is null ? null : (View)Item(fix)));
+        List<View?> items = [.. rows.Select(fix => fix is null ? null : Item(fix, titles[shown++]))];
+        if (more > 0) items.Add(new MenuItem { HotKeySpecifier = (Rune)0xFFFF, Title = $"{more} more", Enabled = false });
+        var menu = new PopoverMenu(items);
         // NeutralizeBuiltinQuitKey took Esc off TG's Quit command, and the menu's close with it.
         menu.KeyBindings.Add(Key.Esc, Command.Quit);
         popovers.Register(menu);
@@ -90,6 +94,7 @@ public sealed partial class WorkbenchHost
             // TG is still moving focus as the menu shuts.
             _app.AddTimeout(TimeSpan.Zero, () =>
             {
+                tab.Covered = null;
                 CloseQuickFixes(menu, keys);
                 if (chosen is { } fix) ApplyQuickFix(server, fix, new FixRun(fix.Title, tab.File.FileSystem, openText));
                 return false;
@@ -97,12 +102,14 @@ public sealed partial class WorkbenchHost
         };
         menu.MakeVisible(new System.Drawing.Point(caret.X, caret.Y + 1));
         var size = menu.Root!.Frame.Size;
-        menu.SetPosition(QuickInfo.Place(text, caret, size.Width, size.Height, int.MaxValue).Location);
+        var placed = QuickFixes.Place(text, caret, size.Width, size.Height);
+        menu.SetPosition(placed.Location);
+        tab.Covered = placed;
 
-        MenuItem Item(CodeFix fix) => new()
+        MenuItem Item(CodeFix fix, string title) => new()
         {
             HotKeySpecifier = (Rune)0xFFFF,
-            Title = QuickFixes.Title(fix.Title, Math.Max(text.Width - 6, 10)),
+            Title = title,
             Action = () => chosen = fix,
         };
     }
@@ -160,6 +167,10 @@ public sealed partial class WorkbenchHost
             var result = plan.Apply(_workbench.Editor.Groups.Tabs, run.FileSystem);
             var written = result.Applied.Select(f => f.Path).Where(p => plan.Closed.Any(c => LspLocations.PathComparer.Equals(c.Path, p))).ToList();
             if (written.Count > 0) server.FilesChanged(written);
+            // The fix's command, or its next edit, comes against the text as this edit left it.
+            _workbench.Languages?.Flush();
+            var now = OpenText();
+            foreach (var path in result.Applied.Select(f => f.Path).Where(run.OpenText.ContainsKey)) run.OpenText[path] = now[path];
             run.Changed.UnionWith(result.Applied.Select(f => f.Path));
             run.Skipped.AddRange(result.Skipped);
             return result.Skipped.Count == 0

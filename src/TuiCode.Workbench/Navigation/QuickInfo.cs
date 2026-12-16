@@ -74,11 +74,11 @@ public sealed record QuickInfo(IReadOnlyList<QuickInfoRow> Rows, IReadOnlyList<Q
 
     /// <summary>
     /// Where the box goes in <paramref name="editor"/>: under the caret's row if it fits, else above when there's more room
-    /// there, as wide as <paramref name="width"/> asks and at most <paramref name="maxHeight"/> rows. All in screen cells.
+    /// there, as wide as <paramref name="width"/> asks and at most <see cref="MaxHeight"/> rows. All in screen cells.
     /// </summary>
-    public static Rectangle Place(Rectangle editor, Point caret, int width, int height, int maxHeight = MaxHeight)
+    public static Rectangle Place(Rectangle editor, Point caret, int width, int height)
     {
-        height = Math.Min(height, maxHeight);
+        height = Math.Min(height, MaxHeight);
         var below = editor.Bottom - caret.Y - 1;
         var above = caret.Y - editor.Top;
         var top = height <= below || below >= above ? caret.Y + 1 : caret.Y - Math.Min(height, above);

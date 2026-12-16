@@ -109,22 +109,60 @@ public class LspCodeActionsTests
     }
 
     [Fact]
-    public void The_menu_lists_the_fixes_then_a_line_then_the_rest()
+    public void The_menu_lists_the_fixes_then_a_line_then_the_rest_and_ends_with_how_many_more_when_they_dont_fit()
     {
-        var fixes = LspCodeActions.Parse(new JsonArray(Action("A", "quickfix"), Action("B", "quickfix"), Action("C", "refactor")), ServerCommands, false);
+        var fixes = LspCodeActions.Parse(new JsonArray(Action("A", "quickfix"), Action("B", "quickfix"), Action("C", "refactor"), Action("D", "refactor")), ServerCommands, false);
 
-        Assert.Equal(["A", "B", null, "C"], QuickFixes.Rows(fixes, 10).Select(f => f?.Title));
-        Assert.Equal(["A", "B"], QuickFixes.Rows(fixes, 3).Select(f => f?.Title));
-        Assert.Equal(["A"], QuickFixes.Rows(fixes, 0).Select(f => f?.Title));
-        Assert.Equal(["C"], QuickFixes.Rows([fixes[2]], 10).Select(f => f?.Title));
+        var (all, none) = QuickFixes.Rows(fixes, 5);
+        var (cut, more) = QuickFixes.Rows(fixes, 4);
+        var (one, rest) = QuickFixes.Rows(fixes, 0);
+
+        Assert.Equal(["A", "B", null, "C", "D"], all.Select(f => f?.Title));
+        Assert.Equal(0, none);
+        Assert.Equal(["A", "B"], cut.Select(f => f?.Title));
+        Assert.Equal(2, more);
+        Assert.Equal(["A"], one.Select(f => f?.Title));
+        Assert.Equal(3, rest);
+        Assert.Equal(["C"], QuickFixes.Rows([fixes[2]], 10).Rows.Select(f => f?.Title));
     }
 
     [Fact]
-    public void A_long_title_is_cut_with_an_ellipsis()
+    public void The_menu_goes_under_the_line_else_above_it_else_over_it_from_the_side_with_more_room()
     {
-        Assert.Equal("Introduce local for 'Json…", QuickFixes.Title("Introduce local for 'JsonSerializer.Deserialize'", 26));
-        Assert.Equal("Short", QuickFixes.Title("Short", 26));
+        var editor = new System.Drawing.Rectangle(0, 1, 80, 20);
+        var high = new System.Drawing.Point(10, 6);
+        var low = new System.Drawing.Point(10, 16);
+
+        Assert.Equal(new System.Drawing.Rectangle(10, 7, 30, 14), QuickFixes.Place(editor, high, 30, 14));
+        Assert.Equal(new System.Drawing.Rectangle(10, 1, 30, 15), QuickFixes.Place(editor, low, 30, 15));
+        Assert.Equal(new System.Drawing.Rectangle(10, 6, 30, 15), QuickFixes.Place(editor, high, 30, 15));
+        Assert.Equal(new System.Drawing.Rectangle(10, 1, 30, 18), QuickFixes.Place(editor, low, 30, 18));
+        Assert.Equal(new System.Drawing.Rectangle(10, 1, 30, 20), QuickFixes.Place(editor, high, 30, 25));
     }
+
+    [Fact]
+    public void A_long_title_is_cut_at_its_end_and_a_nested_one_in_its_parent()
+    {
+        Assert.Equal(["Introduce local for 'Json…", "Short"], QuickFixes.Titles(["Introduce local for 'JsonSerializer.Deserialize'", "Short"], 26));
+        Assert.Equal(
+            ["Generate va… - Generate property 'JsonSerializer'", "Generate varia… - Generate field 'JsonSerializer'",
+                "Gene… - Generate read-only field 'JsonSerializer'", "Generate varia… - Generate local 'JsonSerializer'",
+                "Generate v… - Generate parameter 'JsonSerializer'"],
+            QuickFixes.Titles(GenerateVariable, 49));
+    }
+
+    [Fact]
+    public void Titles_that_would_read_the_same_once_cut_drop_the_words_they_share()
+    {
+        var titles = QuickFixes.Titles(GenerateVariable, 30);
+
+        Assert.Equal(GenerateVariable.Length, titles.Distinct().Count());
+        Assert.Equal("…property 'JsonSerializer'", titles[0]);
+        Assert.All(titles, t => Assert.True(t.Length <= 30, t));
+    }
+
+    private static readonly string[] GenerateVariable =
+        [.. new[] { "property", "field", "read-only field", "local", "parameter" }.Select(k => $"Generate variable 'JsonSerializer' - Generate {k} 'JsonSerializer'")];
 
     private static JsonObject Action(string title, string? kind, bool preferred = false, bool diagnostics = false, bool edit = true)
     {

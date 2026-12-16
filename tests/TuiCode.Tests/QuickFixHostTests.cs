@@ -367,6 +367,46 @@ public class QuickFixHostTests : StaticConfigurationTest
     }
 
     [Fact]
+    public async Task A_fix_whose_edit_and_command_both_change_the_file_applies_both_and_the_command_runs_against_the_edited_text()
+    {
+        _server.Commands = ["fake.implement"];
+        _server.CodeActions = _ => new JsonArray(new JsonObject
+        {
+            ["title"] = "Implement interface",
+            ["kind"] = "quickfix",
+            ["edit"] = Edit("/work/Reader.cs", 1, 0, 1, 0, "using System.Text.Json;\n"),
+            ["command"] = new JsonObject { ["title"] = "Implement", ["command"] = "fake.implement" },
+        });
+        string? seen = null;
+        JsonNode? answered = null;
+        _server.ExecuteCommand = async (process, _) =>
+        {
+            seen = _server.Documents[Full("/work/Reader.cs")];
+            answered = await process.Connection.RequestAsync("workspace/applyEdit", new JsonObject
+            {
+                ["edit"] = Edit("/work/Reader.cs", 5, 65, 5, 65, "\n    public void Dispose() { }"),
+            });
+            return null;
+        };
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench);
+
+        await HostSteps.Run(host,
+            () => OpenFile(workbench, "Reader.cs"),
+            () => Ready(workbench),
+            () => { Tab(workbench).MoveCursor(4, 36); QuickFix(host); },
+            () => host.QuickFixMenu is { Visible: true },
+            () => host.App.InjectKey(Key.Enter),
+            () => answered is not null && !workbench.StatusBar.Bar.Spinning);
+
+        Assert.Equal("using System.Text.Json;", seen!.ReplaceLineEndings("\n").Split('\n')[1]);
+        Assert.True(answered!["applied"]!.GetValue<bool>());
+        Assert.Equal("using System.Text.Json;", Tab(workbench).Lines[1]);
+        Assert.Equal("    public void Dispose() { }", Tab(workbench).Lines[6]);
+        Assert.False(workbench.StatusBar.ShowsError);
+    }
+
+    [Fact]
     public async Task A_tab_edited_since_the_server_was_asked_is_left_alone_and_named()
     {
         _server.HoldFirstCodeActions = new ManualResetEventSlim();
@@ -395,6 +435,9 @@ public class QuickFixHostTests : StaticConfigurationTest
     [Fact]
     public async Task Near_the_bottom_of_the_editor_it_opens_above_the_line()
     {
+        _server.CodeActions = _ => new JsonArray(
+            Action("System.Text.Json.JsonSerializer", "quickfix", Edit("/work/Reader.cs", 4, 32, 4, 46, "System.Text.Json.JsonSerializer")),
+            Action("using System.Text.Json;", "quickfix", Edit("/work/Reader.cs", 1, 0, 1, 0, "using System.Text.Json;\n"), preferred: true));
         using var workbench = BuildWorkbench();
         using var host = BuildHost(workbench, rows: 12);
         int caretY = 0, menuBottom = 0;
@@ -408,6 +451,31 @@ public class QuickFixHostTests : StaticConfigurationTest
             () => host.QuickFixMenu is null);
 
         Assert.Equal(caretY, menuBottom);
+    }
+
+    [Fact]
+    public async Task A_list_taller_than_the_room_either_side_covers_the_line_hiding_the_cursor_and_ends_with_how_many_more()
+    {
+        _server.CodeActions = _ => new JsonArray([.. Enumerable.Range(1, 20).Select(n => (JsonNode)Action($"Fix {n}", "quickfix", Edit("/work/Reader.cs", 1, 0, 1, 0, "// fixed\n")))]);
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, rows: 12);
+        IReadOnlyList<string> rows = [];
+        var caretY = 0;
+        System.Drawing.Rectangle menu = default, text = default;
+
+        await HostSteps.Run(host,
+            () => OpenFile(workbench, "Reader.cs"),
+            () => Ready(workbench),
+            () => { Tab(workbench).MoveCursor(4, 36); caretY = Tab(workbench).CaretOnScreen!.Value.Y; text = Tab(workbench).TextOnScreen; QuickFix(host); },
+            () => host.QuickFixMenu is { Visible: true },
+            () => Tab(workbench).Code.Cursor.Position is null,
+            () => { rows = Rows(host); menu = host.QuickFixMenu!.Root!.FrameToScreen(); host.App.InjectKey(Key.Esc); },
+            () => host.QuickFixMenu is null,
+            () => Tab(workbench).Code.Cursor.Position is not null);
+
+        Assert.Equal(text.Height, rows.Count);
+        Assert.Equal($"{20 - text.Height + 1} more", rows[^1]);
+        Assert.InRange(caretY, menu.Top, menu.Bottom - 1);
     }
 
     [Theory]

@@ -463,6 +463,13 @@ public sealed class EditorTab : FrameView
     /// <summary>Where the text shows on screen, less the gutter and scroll bars.</summary>
     public System.Drawing.Rectangle TextOnScreen => _text.ViewportToScreen(new System.Drawing.Rectangle(System.Drawing.Point.Empty, _text.Viewport.Size));
 
+    /// <inheritdoc cref="CodeEditor.Covered"/>
+    public System.Drawing.Rectangle? Covered
+    {
+        get => _text.Covered;
+        set => _text.Covered = value;
+    }
+
     public int VisibleRows => _text.Viewport.Height;
 
     /// <summary>
