@@ -674,7 +674,7 @@ public class WalkthroughHostTests : StaticConfigurationTest
     }
 
     [Fact]
-    public async Task On_a_branch_with_a_pull_request_copying_a_flag_says_cc_comments_it_there()
+    public async Task On_a_branch_with_a_pull_request_copying_a_flag_gives_no_cc_hint()
     {
         WriteWalkthrough(Long);
         PullRequest();
@@ -697,55 +697,8 @@ public class WalkthroughHostTests : StaticConfigurationTest
 
         Assert.Equal(
         [
-            $"Copied the flag  •  {copied[0].Length} characters through the terminal  •  cc comments it on #719",
+            $"Copied the flag  •  {copied[0].Length} characters through the terminal",
             $"Copied the note  •  {Note.Length} characters through the terminal",
-        ], said);
-    }
-
-    [Fact]
-    public async Task Copying_a_flag_cc_cannot_comment_on_gives_no_cc_hint()
-    {
-        WriteWalkthrough("""
-            {
-              "stops": [
-                {
-                  "title": "The top",
-                  "part": "Code",
-                  "flags": [
-                    { "kind": "question", "path": "a.txt", "line": 2, "text": "Changed here?" },
-                    { "kind": "question", "path": "b.txt", "line": 5, "text": "Untouched there?" },
-                    { "kind": "question", "text": "Anywhere?" }
-                  ],
-                  "changes": [{ "path": "a.txt", "from": 1, "to": 4 }]
-                }
-              ]
-            }
-            """);
-        PullRequest();
-        using var workbench = BuildWorkbench();
-        using var host = BuildHost(workbench, out var commands);
-        var copied = Copies(host);
-        var said = new List<string>();
-        WalkthroughTab? tab = null;
-
-        await HostSteps.Run(host,
-            () => commands.TryExecute(CommandIds.GoToWalkthrough),
-            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
-            () => workbench.Sidebar.Review.Review is { PullRequest: not null },
-            () => commands.TryExecute(CommandIds.NextStop),
-            () => tab!.Stop == 1,
-            () => CopyRow(host, tab!, r => r is { Kind: PageRowKind.Flag, Flag.Path: "a.txt" }),
-            () => Said(copied, 1, workbench, said),
-            () => CopyRow(host, tab!, r => r is { Kind: PageRowKind.Flag, Flag.Path: "b.txt" }),
-            () => Said(copied, 2, workbench, said),
-            () => CopyRow(host, tab!, r => r is { Kind: PageRowKind.Flag, Flag.Path: "" }),
-            () => Said(copied, 3, workbench, said));
-
-        Assert.Equal(
-        [
-            $"Copied the flag  •  {copied[0].Length} characters  •  cc comments it on #719",
-            $"Copied the flag  •  {copied[1].Length} characters",
-            $"Copied the flag  •  {copied[2].Length} characters",
         ], said);
     }
 

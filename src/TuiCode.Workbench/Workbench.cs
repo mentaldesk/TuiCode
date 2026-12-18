@@ -238,7 +238,7 @@ public sealed class Workbench : Window
     };
 
     /// <param name="what">What was copied, as <c>the flag</c>; null counts its lines.</param>
-    internal void ShowCopy(CopyOutcome outcome, string? what = null, string after = "")
+    internal void ShowCopy(CopyOutcome outcome, string? what = null)
     {
         if (outcome is CopyOutcome.Failed(var reason))
         {
@@ -246,7 +246,7 @@ public sealed class Workbench : Window
             return;
         }
         var (lines, characters, throughTerminal) = (CopyOutcome.Copied)outcome;
-        var message = $"Copied {what ?? Plural.Count(lines, "line")}  •  {Plural.Count(characters, "character")}{(throughTerminal ? " through the terminal" : "")}{after}";
+        var message = $"Copied {what ?? Plural.Count(lines, "line")}  •  {Plural.Count(characters, "character")}{(throughTerminal ? " through the terminal" : "")}";
         StatusBar.ShowMessage(message);
     }
 
