@@ -36,8 +36,24 @@ public sealed record PageRow(PageRowKind Kind)
 
     public string? Trailing { get; init; }
 
+    /// <summary>On a row of a note or the introduction, the whole paragraph as the walkthrough wrote it.</summary>
+    public string? Paragraph { get; init; }
+
     public bool IsChange => Kind == PageRowKind.Code && Line.IsChange;
+
+    /// <summary>The row's text as the page shows it; empty on a gap or a blank row.</summary>
+    public string Text => Kind switch
+    {
+        PageRowKind.Code => Line.Text,
+        PageRowKind.Gap or PageRowKind.Blank => string.Empty,
+        _ => string.Concat(Spans.Select(s => s.Text)),
+    };
 }
+
+public enum PageCopyKind { Lines, Flag, Note, Title }
+
+/// <summary>What <c>Ctrl+C</c> takes from the walkthrough (#735), and what it is.</summary>
+public sealed record PageCopy(string Text, PageCopyKind Kind);
 
 /// <summary>The PR's review threads and the draft comments to show under the code lines they're on.</summary>
 public sealed record PageComments(
@@ -84,7 +100,7 @@ public static class WalkthroughPage
         foreach (var note in s.Notes) AddProse(rows, note, prose, SpanStyle.Text);
         foreach (var flag in s.Flags)
         {
-            var place = flag.Path.Length > 0 ? $"   {Name(flag.Path)}:{flag.Line}" : string.Empty;
+            var place = flag.Place.Length > 0 ? $"   {flag.Place}" : string.Empty;
             rows.Add(new PageRow(PageRowKind.Flag) { Flag = flag, Spans = [new Span(flag.Label, SpanStyle.Label), new Span(place, SpanStyle.Faint)] });
             foreach (var line in Wrap(Inline(flag.Text, SpanStyle.Text), prose - 2))
                 rows.Add(new PageRow(PageRowKind.Flag) { Flag = flag, Spans = line });
@@ -117,6 +133,16 @@ public static class WalkthroughPage
         }
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16];
     }
+
+    /// <summary>What <c>Ctrl+C</c> takes from a row with nothing selected (#735): the whole flag, paragraph or title, as written, or else the row.</summary>
+    public static PageCopy Copy(PageRow row) => row switch
+    {
+        { Kind: PageRowKind.Flag, Flag: { } flag } =>
+            new($"{flag.Label}{(flag.Place.Length > 0 ? $" · {flag.Place}" : "")}\n{flag.Text}", PageCopyKind.Flag),
+        { Kind: PageRowKind.Prose, Paragraph: { } paragraph } => new(paragraph, PageCopyKind.Note),
+        { Kind: PageRowKind.Title } => new(row.Text, PageCopyKind.Title),
+        _ => new(row.Text, PageCopyKind.Lines),
+    };
 
     /// <summary>The rows where a run of changed code lines starts, for next and previous change.</summary>
     public static IReadOnlyList<int> ChangeStarts(IReadOnlyList<PageRow> rows) =>
@@ -171,7 +197,7 @@ public static class WalkthroughPage
     private static void AddProse(List<PageRow> rows, string text, int width, SpanStyle style)
     {
         foreach (var line in Wrap(Inline(text, style), width))
-            rows.Add(new PageRow(PageRowKind.Prose) { Spans = line });
+            rows.Add(new PageRow(PageRowKind.Prose) { Spans = line, Paragraph = text });
         rows.Add(new PageRow(PageRowKind.Blank));
     }
 
@@ -242,7 +268,7 @@ public static class WalkthroughPage
         return owners;
     }
 
-    private static string Name(string path) => path[(path.LastIndexOf('/') + 1)..];
+    internal static string Name(string path) => path[(path.LastIndexOf('/') + 1)..];
 
     private static PageRow Row(PageRowKind kind, Span span) => new(kind) { Spans = [span] };
 

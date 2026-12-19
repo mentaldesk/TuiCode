@@ -1,9 +1,12 @@
+using MentalDesk.Tui.Dialogs;
 using TuiCode.Abstractions;
 using TuiCode.Editor;
 using TuiCode.Explorer;
 using TuiCode.Workbench;
 using TuiCode.Workbench.Assistant;
 using TuiCode.Workbench.Configuration;
+using TuiCode.Workbench.Find;
+using TuiCode.Workbench.Help;
 using TuiCode.Workbench.Parts;
 using TuiCode.Workbench.Review;
 using TuiCode.Workbench.Services;
@@ -27,6 +30,25 @@ public class WalkthroughHostTests : StaticConfigurationTest
               "title": "The bottom",
               "part": "Code",
               "changes": [{ "path": "a.txt", "from": 17, "to": 20 }]
+            }
+          ]
+        }
+        """;
+
+    private const string Intro = "Two changes to `a.txt`, and why whatever reads it next needs both of them before it can find the names it expects, which this walkthrough goes through one stop at a time.";
+    private const string Note = "Renames `line 2` so that whatever reads the file afterwards finds the name it expects, which the second stop then relies on when it changes the last lines of the same file.";
+    private const string Flag = "`Close()` runs `Reset()`, which sets the observer to null, so a test that runs after this one with nothing in between that registers again fails with that exception instead of checking anything at all.";
+
+    private static readonly string Long = $$"""
+        {
+          "intro": ["{{Intro}}"],
+          "stops": [
+            {
+              "title": "The top",
+              "part": "Code",
+              "notes": ["{{Note}}"],
+              "flags": [{ "kind": "question", "path": "a.txt", "line": 2, "text": "{{Flag}}" }],
+              "changes": [{ "path": "a.txt", "from": 1, "to": 4 }]
             }
           ]
         }
@@ -611,6 +633,182 @@ public class WalkthroughHostTests : StaticConfigurationTest
         Assert.Contains("5 lines selected", tab.Status);
     }
 
+    [Fact]
+    public async Task Ctrl_C_copies_the_whole_flag_note_or_title_the_row_is_part_of_and_says_which()
+    {
+        WriteWalkthrough(Long);
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var copied = Copies(host);
+        var said = new List<string>();
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => CopyRow(host, tab!, r => r.Paragraph == Intro),
+            () => Said(copied, 1, workbench, said),
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => tab!.Stop == 1,
+            () => CopyRow(host, tab!, r => r.Kind == PageRowKind.Title),
+            () => Said(copied, 2, workbench, said),
+            () => CopyRow(host, tab!, r => r.Paragraph == Note),
+            () => Said(copied, 3, workbench, said),
+            () => CopyRow(host, tab!, r => r.Kind == PageRowKind.Flag),
+            () => Said(copied, 4, workbench, said),
+            () => CopyRow(host, tab!, r => r is { Kind: PageRowKind.Code, Line.New: 1 }),
+            () => Said(copied, 5, workbench, said));
+
+        Assert.True(tab!.Rows.Count(r => r.Kind == PageRowKind.Flag) > 2);
+        Assert.True(tab.Rows.Count(r => r.Paragraph == Note) > 1);
+        var flag = $"Worth a look · a.txt:2\n{Flag}";
+        Assert.Equal([Intro, "The top", Note, flag, "line 1"], copied);
+        Assert.Equal(
+        [
+            $"Copied the note  •  {Intro.Length} characters",
+            "Copied the title  •  7 characters",
+            $"Copied the note  •  {Note.Length} characters",
+            $"Copied the flag  •  {flag.Length} characters",
+            "Copied 1 line  •  6 characters",
+        ], said);
+    }
+
+    [Fact]
+    public async Task On_a_branch_with_a_pull_request_copying_a_flag_gives_no_cc_hint()
+    {
+        WriteWalkthrough(Long);
+        PullRequest();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var copied = Copies(host, throughTerminal: true);
+        var said = new List<string>();
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => workbench.Sidebar.Review.Review is { PullRequest: not null },
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => tab!.Stop == 1,
+            () => CopyRow(host, tab!, r => r.Kind == PageRowKind.Flag),
+            () => Said(copied, 1, workbench, said),
+            () => CopyRow(host, tab!, r => r.Paragraph == Note),
+            () => Said(copied, 2, workbench, said));
+
+        Assert.Equal(
+        [
+            $"Copied the flag  •  {copied[0].Length} characters through the terminal",
+            $"Copied the note  •  {Note.Length} characters through the terminal",
+        ], said);
+    }
+
+    [Fact]
+    public async Task Ctrl_C_on_a_comment_row_or_selected_lines_copies_them_as_before()
+    {
+        WriteWalkthrough();
+        PullRequest();
+        _gitHub.ReviewThreads = [new GitHubReviewThread("a.txt", 2, false, false, [new GitHubComment("octocat", default, "Why?")], 7)];
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var copied = Copies(host);
+        var said = new List<string>();
+        WalkthroughTab? tab = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => tab!.Rows.Any(r => r.Kind == PageRowKind.Comment),
+            () => CopyRow(host, tab!, r => r.Kind == PageRowKind.Comment),
+            () => Said(copied, 1, workbench, said),
+            () =>
+            {
+                MoveTo(host, tab!, r => r is { Kind: PageRowKind.Code, Line.New: 1 });
+                host.App.InjectKey(Key.CursorDown.WithShift);
+                host.App.InjectKey(Key.CursorDown.WithShift);
+                host.App.InjectKey(Key.C.WithCtrl);
+            },
+            () => Said(copied, 2, workbench, said));
+
+        var comment = tab!.Rows.First(r => r.Kind == PageRowKind.Comment).Text;
+        Assert.Equal([comment, "line 1\nline 2\nchanged 2"], copied);
+        Assert.Equal([$"Copied 1 line  •  {comment.Length} characters", "Copied 3 lines  •  23 characters"], said);
+    }
+
+    [Fact]
+    public async Task Ctrl_F_after_copying_a_flag_still_starts_with_nothing_to_find()
+    {
+        WriteWalkthrough(Long);
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        var copied = Copies(host);
+        WalkthroughTab? tab = null;
+        FindBarView? bar = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => (tab = workbench.Editor.Group.ActiveWalkthroughTab) is { IsFocused: true },
+            () => commands.TryExecute(CommandIds.NextStop),
+            () => tab!.Stop == 1,
+            () => CopyRow(host, tab!, r => r.Kind == PageRowKind.Flag),
+            () => copied.Count == 1,
+            () => host.App.InjectKey(Key.F.WithCtrl),
+            () => (bar = workbench.SubViewsDeep().OfType<FindBarView>().SingleOrDefault()) is { HasFocus: true });
+
+        Assert.Equal("", bar!.Query);
+    }
+
+    [Fact]
+    public async Task F1_in_the_walkthrough_says_Ctrl_C_copies_the_row_s_flag_note_or_line()
+    {
+        WriteWalkthrough();
+        using var workbench = BuildWorkbench();
+        using var host = BuildHost(workbench, out var commands);
+        KeysDialog? help = null;
+
+        await HostSteps.Run(host,
+            () => commands.TryExecute(CommandIds.GoToWalkthrough),
+            () => workbench.Editor.Group.ActiveWalkthroughTab is { IsFocused: true },
+            () => host.App.InjectKey(Key.F1),
+            () => (help = workbench.SubViews.OfType<KeysDialog>().SingleOrDefault()) is not null,
+            () => host.App.InjectKey(Key.Esc));
+
+        Assert.Equal("Walkthrough", help!.Sheet.Here!.Heading);
+        Assert.Contains(new KeyRow("Ctrl+C", "Copy the selected lines, or this row's flag, note or line"), help.Sheet.Here.Rows());
+    }
+
+    private static List<string> Copies(WorkbenchHost host, bool throughTerminal = false)
+    {
+        var copied = new List<string>();
+        host.CopyToClipboard = text =>
+        {
+            copied.Add(text);
+            return new CopyOutcome.Copied(text.Split('\n').Length, text.Length, throughTerminal);
+        };
+        return copied;
+    }
+
+    private static bool Said(List<string> copied, int count, Workbench.Workbench workbench, List<string> said)
+    {
+        if (copied.Count < count) return false;
+        said.Add(workbench.StatusBar.Message);
+        return true;
+    }
+
+    private static void MoveTo(WorkbenchHost host, WalkthroughTab tab, Predicate<PageRow> row)
+    {
+        var target = tab.Rows.ToList().FindLastIndex(row);
+        Assert.True(target >= 0);
+        while (tab.CurrentRow < target) host.App.InjectKey(Key.CursorDown);
+        while (tab.CurrentRow > target) host.App.InjectKey(Key.CursorUp);
+    }
+
+    private static void CopyRow(WorkbenchHost host, WalkthroughTab tab, Predicate<PageRow> row)
+    {
+        MoveTo(host, tab, row);
+        host.App.InjectKey(Key.C.WithCtrl);
+    }
+
     private void PullRequest()
     {
         _gitHub.PullRequest = new GitHubPullRequest(719, "Walk", "main", "feature", default, "e11a", "PR_1");
@@ -622,7 +820,7 @@ public class WalkthroughHostTests : StaticConfigurationTest
 
     private BranchReview Branch() => new(_fs.Path.GetFullPath("/work"), "feature", "main", "b45e", []);
 
-    private void WriteWalkthrough() => _fs.AddFile(_store.PathFor(Branch()), new MockFileData(Json));
+    private void WriteWalkthrough(string json = Json) => _fs.AddFile(_store.PathFor(Branch()), new MockFileData(json));
 
     private Workbench.Workbench BuildWorkbench()
     {

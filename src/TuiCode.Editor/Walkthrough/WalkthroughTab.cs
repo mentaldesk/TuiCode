@@ -168,10 +168,10 @@ public sealed class WalkthroughTab : FrameView
     /// <summary>The first flag on a selected line.</summary>
     public WalkthroughFlag? SelectedFlag => SelectedCode().Select(r => r.Flag).FirstOrDefault(f => f is not null);
 
-    /// <summary>What <c>Ctrl+C</c> copies: the selected lines as the page shows them, or the current row's text.</summary>
-    public string SelectedText => Selection is null
-        ? Current is { } row ? TextOf(row) : string.Empty
-        : string.Join('\n', SelectedCode().Select(r => r.Line.Text));
+    /// <summary>What <c>Ctrl+C</c> copies: the selected lines as the page shows them, or the whole of what the current row is part of.</summary>
+    public PageCopy Copy => Selection is null
+        ? Current is { } row ? WalkthroughPage.Copy(row) : new PageCopy(string.Empty, PageCopyKind.Lines)
+        : new PageCopy(string.Join('\n', SelectedCode().Select(r => r.Line.Text)), PageCopyKind.Lines);
 
     private IEnumerable<PageRow> SelectedCode() => Selection is { } s
         ? Enumerable.Range(s.First, s.Last - s.First + 1).Select(i => _rows[i]).Where(r => r.Kind == PageRowKind.Code)
@@ -209,7 +209,7 @@ public sealed class WalkthroughTab : FrameView
         {
             var rows = stop == Stop ? _rows : LayStop(stop, Math.Max(1, _laidWidth));
             for (var i = 0; i < rows.Count; i++)
-                if (TextOf(rows[i]) is { Length: > 0 } text) yield return (stop, i, text);
+                if (rows[i].Text is { Length: > 0 } text) yield return (stop, i, text);
         }
     }
 
@@ -262,13 +262,6 @@ public sealed class WalkthroughTab : FrameView
     }
 
     private int HeaderHeight => _header?.Height is DimAbsolute { Size: var height } ? height : 0;
-
-    private static string TextOf(PageRow row) => row.Kind switch
-    {
-        PageRowKind.Code => row.Line.Text,
-        PageRowKind.Gap or PageRowKind.Blank => string.Empty,
-        _ => string.Concat(row.Spans.Select(s => s.Text)),
-    };
 
     // The cells before the first `chars` UTF-16 chars, with tabs to the next multiple of 4, as DrawText lays them out.
     private static int Cells(string text, int chars)
@@ -648,7 +641,7 @@ public sealed class WalkthroughTab : FrameView
     private void DrawFound(int y, int index, PageRow row)
     {
         if (_found.Count == 0) return;
-        var text = TextOf(row);
+        var text = row.Text;
         foreach (var match in _found)
         {
             if (match.Stop != Stop || match.Row != index || match.Column + match.Length > text.Length) continue;

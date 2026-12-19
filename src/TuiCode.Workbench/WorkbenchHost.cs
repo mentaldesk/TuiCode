@@ -1057,10 +1057,10 @@ public sealed partial class WorkbenchHost : IDisposable
     }
 
     /// <summary>The keys that select lines in a diff or the walkthrough, and act on them.</summary>
-    private IEnumerable<KeyRow> SelectionHelp() =>
+    private IEnumerable<KeyRow> SelectionHelp(string copy = "Copy the selected lines, or this row") =>
     [
         .. KeyPair(CommandIds.SelectLineUp, CommandIds.SelectLineDown) is { } keys ? [new KeyRow(keys, "Select lines, as dragging does")] : Array.Empty<KeyRow>(),
-        .. KeyRowOf(CommandIds.CopyLines, "Copy the selected lines, or this row"),
+        .. KeyRowOf(CommandIds.CopyLines, copy),
         .. KeyRowOf(CommandIds.ClearLineSelection, "Clear the selection"),
     ];
 
@@ -3636,7 +3636,12 @@ public sealed partial class WorkbenchHost : IDisposable
 
     private void CopyLines()
     {
-        var text = _workbench.Editor.Group.ActiveDiffTab?.SelectedText ?? _workbench.Editor.Group.ActiveWalkthroughTab?.SelectedText;
+        if (_workbench.Editor.Group.ActiveWalkthroughTab is { } walkthrough)
+        {
+            CopyFromWalkthrough(walkthrough);
+            return;
+        }
+        var text = _workbench.Editor.Group.ActiveDiffTab?.SelectedText;
         if (string.IsNullOrEmpty(text))
         {
             _workbench.StatusBar.ShowMessage("Nothing to copy on this row");

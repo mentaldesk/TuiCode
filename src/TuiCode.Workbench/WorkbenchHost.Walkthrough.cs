@@ -448,6 +448,24 @@ public sealed partial class WorkbenchHost
         });
     }
 
+    private void CopyFromWalkthrough(WalkthroughTab tab)
+    {
+        var copy = tab.Copy;
+        if (copy.Text.Length == 0)
+        {
+            _workbench.StatusBar.ShowMessage("Nothing to copy on this row");
+            return;
+        }
+        var what = copy.Kind switch
+        {
+            PageCopyKind.Flag => "the flag",
+            PageCopyKind.Note => "the note",
+            PageCopyKind.Title => "the title",
+            _ => null,
+        };
+        _workbench.ShowCopy(CopyToClipboard(copy.Text), what);
+    }
+
     private void OpenWalkthroughComment(string path, int line, DraftComment? draft, string? start = null, int? first = null)
     {
         if (_activeComment is not null) return;
@@ -562,7 +580,7 @@ public sealed partial class WorkbenchHost
         new("↑ ↓ PgUp PgDn", "Move through the stop"),
         .. KeyRowOf(CommandIds.FindInFile, "Find in the walkthrough"),
         .. KeyRowOf(CommandIds.CreateComment, "Comment on the selected lines or this one, or reply to the thread"),
-        .. SelectionHelp(),
+        .. SelectionHelp("Copy the selected lines, or this row's flag, note or line"),
         .. KeyRowOf(CommandIds.CloseActiveEditor, "Close the walkthrough"),
     ]);
 

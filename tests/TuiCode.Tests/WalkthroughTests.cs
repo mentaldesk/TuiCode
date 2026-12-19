@@ -175,6 +175,53 @@ public class WalkthroughTests
     }
 
     [Fact]
+    public void Copy_takes_the_whole_flag_from_any_of_its_rows_with_its_kind_and_place_first()
+    {
+        const string text = "`Close()` runs `Reset()`, which sets the observer to null until something registers again.";
+        var placed = new WalkthroughFlag(FlagKind.Question, "src/Tracker.cs", 277, text);
+        var unplaced = new WalkthroughFlag(FlagKind.Note, "", 0, text);
+        var walkthrough = new Walkthrough(null, [], [Stop(1, "One", []) with { Flags = [placed, unplaced] }]);
+
+        var rows = WalkthroughPage.Lay(walkthrough, 1, Files(), 30, moreOpen: false, "intro").Where(r => r.Kind == PageRowKind.Flag).ToList();
+
+        Assert.True(rows.Count(r => r.Flag == placed) > 3);
+        Assert.All(rows.Where(r => r.Flag == placed), row =>
+            Assert.Equal(new PageCopy($"Worth a look · Tracker.cs:277\n{text}", PageCopyKind.Flag), WalkthroughPage.Copy(row)));
+        Assert.All(rows.Where(r => r.Flag == unplaced), row =>
+            Assert.Equal(new PageCopy($"Note\n{text}", PageCopyKind.Flag), WalkthroughPage.Copy(row)));
+    }
+
+    [Fact]
+    public void Copy_takes_the_whole_paragraph_from_any_row_of_a_note_or_the_introduction()
+    {
+        const string intro = "Two changes to `a.txt`, and why whatever reads it next needs both of them.";
+        const string why = "Needs `Reset()` from the stop before, which it calls on every close.";
+        const string note = "Renames `line 2` so that whatever reads the file next finds the name it expects.";
+        var walkthrough = new Walkthrough(null, [intro], [Stop(1, "One", []) with { Why = why, Notes = [note] }]);
+
+        var introduction = WalkthroughPage.Lay(walkthrough, 0, Files(), 30, moreOpen: false, "intro").Where(r => r.Kind == PageRowKind.Prose).ToList();
+        var stop = WalkthroughPage.Lay(walkthrough, 1, Files(), 30, moreOpen: false, "intro").Where(r => r.Kind == PageRowKind.Prose).ToList();
+
+        Assert.True(introduction.Count > 2);
+        Assert.All(introduction, row => Assert.Equal(new PageCopy(intro, PageCopyKind.Note), WalkthroughPage.Copy(row)));
+        Assert.Equal([why, note], stop.Select(r => WalkthroughPage.Copy(r).Text).Distinct());
+        Assert.All(stop, row => Assert.Equal(PageCopyKind.Note, WalkthroughPage.Copy(row).Kind));
+    }
+
+    [Fact]
+    public void Copy_takes_a_stop_s_title_and_any_other_row_as_it_shows()
+    {
+        var file = new FileDiff("a.txt", ["x"], ["y"]);
+        var walkthrough = new Walkthrough(null, [], [Stop(1, "The `switch`", [new WalkthroughRange("a.txt", 1, 1)]) with { Part = "Build" }]);
+
+        var rows = WalkthroughPage.Lay(walkthrough, 1, Files(file), 30, moreOpen: false, "intro");
+
+        Assert.Equal(new PageCopy("The `switch`", PageCopyKind.Title), WalkthroughPage.Copy(rows.Single(r => r.Kind == PageRowKind.Title)));
+        Assert.Equal(new PageCopy("Build", PageCopyKind.Lines), WalkthroughPage.Copy(rows.Single(r => r.Kind == PageRowKind.Meta)));
+        Assert.Equal(["x", "y"], rows.Where(r => r.Kind == PageRowKind.Code).Select(r => WalkthroughPage.Copy(r)).Select(c => c.Kind == PageCopyKind.Lines ? c.Text : ""));
+    }
+
+    [Fact]
     public void A_stop_s_fingerprint_changes_with_its_lines_and_nothing_else()
     {
         var walkthrough = Walkthrough.Parse(Json)!;
