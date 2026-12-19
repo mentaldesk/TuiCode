@@ -104,7 +104,7 @@ public sealed record WalkthroughFlag(FlagKind Kind, string Path, int Line, strin
     };
 
     /// <summary>Where it is, as <c>a.cs:12</c>; empty when it names no file.</summary>
-    public string Place => Path.Length > 0 ? $"{Path[(Path.LastIndexOf('/') + 1)..]}:{Line}" : string.Empty;
+    public string Place => Path.Length > 0 ? $"{WalkthroughPage.Name(Path)}:{Line}" : string.Empty;
 }
 
 /// <summary>The lines of a file a stop takes, 1-based and inclusive, in the branch's version of it (the old one, for a deleted file).</summary>

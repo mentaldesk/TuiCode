@@ -268,7 +268,7 @@ public static class WalkthroughPage
         return owners;
     }
 
-    private static string Name(string path) => path[(path.LastIndexOf('/') + 1)..];
+    internal static string Name(string path) => path[(path.LastIndexOf('/') + 1)..];
 
     private static PageRow Row(PageRowKind kind, Span span) => new(kind) { Spans = [span] };
 
