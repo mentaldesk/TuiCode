@@ -2057,7 +2057,7 @@ public sealed partial class WorkbenchHost : IDisposable
         }
         void Found(string name, IReadOnlyList<SourceLocation> usages, Func<string, FileDefinitions> definitions, Func<SourceLocation, UsageDefinition?> definitionOf)
         {
-            var files = UsageTree.Build(usages, p => LinesOf(fileSystem, p), _workbench.Sidebar.Explorer.Root?.FullName, definitionOf);
+            var files = UsageTree.Build(usages, p => LinesOf(fileSystem, p), _workbench.Sidebar.Explorer.Root?.FullName, definitionOf, target.Word);
             var focused = _focus.Region == FocusRegion.Usages;
             if (lookup.From is null) _usagesFileSystem = fileSystem;
             if (pane.ShowUsages(lookup, name, files, server is null) && lookup.From is null && focused) MoveFocus(FocusRegion.Usages);
@@ -2294,7 +2294,7 @@ public sealed partial class WorkbenchHost : IDisposable
         var written = result.Applied.Select(f => f.Path).Where(p => rename.Closed.Any(c => LspLocations.PathComparer.Equals(c.Path, p))).ToList();
         if (written.Count > 0) server.FilesChanged(written);
 
-        var files = UsageTree.Build(result.ChangedLines(), p => LinesOf(fileSystem, p), _workbench.Sidebar.Explorer.Root?.FullName);
+        var files = UsageTree.Build(result.ChangedLines(), p => LinesOf(fileSystem, p), _workbench.Sidebar.Explorer.Root?.FullName, word: newName);
         _usagesFileSystem = fileSystem;
         _workbench.Sidebar.Usages.ShowRenamed(oldName, newName, result.Changes, files);
         ShowSidebarTab(SidebarTab.Usages);

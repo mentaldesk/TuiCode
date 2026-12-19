@@ -1,3 +1,4 @@
+using Terminal.Gui.Text;
 using TuiCode.Workbench.Languages;
 using TuiCode.Workbench.Usages;
 
@@ -12,7 +13,10 @@ public class UsageTreeTests
         [Full("src/Editor.cs")] = [.. Enumerable.Range(1, 120).Select(i => i == 112 ? "\t_markers = LineDiff.Hunks(_baseline);  " : "")],
         [Full("src/History.cs")] = ["", "", "    var hunks = LineDiff.Hunks(a, b);", "", "", "    foreach (var h in LineDiff.Hunks(a, b))"],
         [Full("tests/History.cs")] = ["", "LineDiff.Hunks();"],
+        [Full("src/ReviewView.cs")] = ["            tail.AddRange([.. CellsOf(\"  \", row), new Cell { Grapheme = check.Glyph, Attribute = IconDrawing.AttributeFor(check, row) }]);"],
     };
+
+    private static readonly SourceLocation Drawn = new(Full("src/ReviewView.cs"), 0, 97);
 
     [Fact]
     public void Build_groups_by_file_in_path_order_and_lines_in_order_with_the_numbers_aligned()
@@ -97,6 +101,64 @@ public class UsageTreeTests
             files.SelectMany(f => f.Children).Select(u => u.ToString()));
         Assert.Equal([true, false], files.SelectMany(f => f.Children).Cast<UsageLineNode>().Select(u => u.CanFollow));
     }
+
+    [Fact]
+    public void A_row_that_fits_is_split_around_its_usage()
+    {
+        var row = Row(new UsageDefinition("DrawFile", "DrawFile", Drawn), "IconDrawing");
+
+        var (before, usage, after) = row.Lay(200);
+
+        Assert.Equal(row.Text, before + usage + after);
+        Assert.Equal("IconDrawing", usage);
+        Assert.EndsWith("Attribute = ", before, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_row_too_long_for_the_pane_starts_its_code_just_before_the_usage()
+    {
+        var row = Row(new UsageDefinition("DrawFile", "DrawFile", Drawn), "IconDrawing");
+
+        var (before, usage, after) = row.Lay(45);
+
+        Assert.Equal(("1  in DrawFile  …e = ", "IconDrawing", ".AttributeFo…"), (before, usage, after));
+        Assert.Equal(45, (before + usage + after).GetColumns());
+    }
+
+    [Fact]
+    public void A_long_label_gives_way_to_the_members_own_name_then_is_cut_so_the_usage_shows()
+    {
+        var qualified = Row(new UsageDefinition("ReviewView.DrawFile", "DrawFile", Drawn), "IconDrawing");
+        var test = Row(new UsageDefinition("ReviewRowDrawingTests.With_nerd_font_icons_the_mark_is_coloured", "With_nerd_font_icons_the_mark_is_coloured", Drawn), "IconDrawing");
+
+        Assert.Equal(("1  in ReviewView.DrawFile  … ", "IconDrawing", ".Att…"), qualified.Lay(45));
+        Assert.Equal(("1  in DrawFile  …", "IconDrawing", ".At…"), qualified.Lay(32));
+        Assert.Equal(("1  in With_nerd_font_icon…  …", "IconDrawing", ".Att…"), test.Lay(45));
+    }
+
+    [Fact]
+    public void Where_the_label_and_the_usage_cant_both_fit_the_label_keeps_half_and_the_usage_the_rest()
+    {
+        var row = (UsageLineNode)UsageTree.Build([new SourceLocation(Full("Sentry.Native.targets"), 0, 20)],
+            _ => ["          Inputs=\"@(SentryNativeBuildInputs)\""], Root,
+            _ => new UsageDefinition("_BuildSentryNativeSDK", "_BuildSentryNativeSDK", Drawn), "SentryNativeBuildInputs").Single().Children.Single();
+
+        Assert.Equal(("1  in _BuildSentryNativeS…  ", "SentryNativeBuildInputs", "…"), row.Lay(52));
+        Assert.Equal(("1  in _BuildSentryNa…  ", "SentryNativeBuildI…", ""), row.Lay(42));
+    }
+
+    [Fact]
+    public void The_usage_is_the_word_where_its_written_else_the_identifier_the_server_points_at()
+    {
+        var word = Row(null, "IconDrawing");
+        var constructor = Row(null, "IconDrawings");
+
+        Assert.Equal("IconDrawing", word.Usage);
+        Assert.Equal("IconDrawing", constructor.Usage);
+    }
+
+    private static UsageLineNode Row(UsageDefinition? definition, string word) =>
+        (UsageLineNode)UsageTree.Build([Drawn], path => Text[path], Root, _ => definition, word).Single().Children.Single();
 
     private static string Full(string relative) => Path.GetFullPath(Path.Combine(Root, relative));
 }

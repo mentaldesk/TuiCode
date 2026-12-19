@@ -253,7 +253,7 @@ public sealed class UsagesView : View
         _count.Text = Fit(_counted ?? "", width);
     }
 
-    private static string Fit(string text, int columns) => text.GetColumns() <= columns ? text : Cut(text, columns);
+    private static string Fit(string text, int columns) => text.GetColumns() <= columns ? text : UsageTree.Cut(text, columns);
 
     private void ActivateSelected()
     {
@@ -268,7 +268,7 @@ public sealed class UsagesView : View
         }
     }
 
-    /// <summary>Cuts the row's text with an ellipsis to the pane's width, and puts a file's count at its right edge.</summary>
+    /// <summary>Cuts the row's text with an ellipsis to the pane's width, marks a row's usage, and puts a file's count at its right edge.</summary>
     private void Fit(DrawTreeViewLineEventArgs<UsageNode> e, FileIcon? icon)
     {
         var start = e.IndexOfModelText;
@@ -279,23 +279,26 @@ public sealed class UsagesView : View
         var count = e.Model is UsageFileNode file ? file.Count.ToString(CultureInfo.InvariantCulture) : null;
         var used = Columns(lead) + (icon is { } i ? i.Glyph.GetColumns() + 1 : 0) + (count is null ? 0 : count.Length + 1);
         var room = Math.Max(1, _tree.Viewport.Width - used);
-        var text = e.Model?.ToString() ?? "";
-        if (text.GetColumns() > room) text = Cut(text, room);
 
         cells.Clear();
-        cells.AddRange([.. lead, .. CellsOf(text, row)]);
-        if (count is not null)
-            cells.AddRange([.. Enumerable.Repeat(Space(row), Math.Max(1, room - text.GetColumns() + 1)), .. CellsOf(count, row)]);
+        cells.AddRange(lead);
+        if (e.Model is UsageLineNode usage)
+        {
+            var (before, name, after) = usage.Lay(room);
+            var marked = ReferenceEquals(e.Model, _tree.SelectedObject)
+                ? row with { Style = row.Style | TextStyle.Underline }
+                : _tree.GetAttributeForRole(VisualRole.Highlight);
+            cells.AddRange([.. CellsOf(before, row), .. CellsOf(name, marked), .. CellsOf(after, row)]);
+        }
+        else
+        {
+            var text = e.Model?.ToString() ?? "";
+            if (text.GetColumns() > room) text = UsageTree.Cut(text, room);
+            cells.AddRange(CellsOf(text, row));
+            if (count is not null)
+                cells.AddRange([.. Enumerable.Repeat(Space(row), Math.Max(1, room - text.GetColumns() + 1)), .. CellsOf(count, row)]);
+        }
         if (icon is { } glyph) IconDrawing.Prepend(e, glyph);
-    }
-
-    private static string Cut(string text, int columns)
-    {
-        var kept = new StringBuilder();
-        var enumerator = StringInfo.GetTextElementEnumerator(text);
-        while (enumerator.MoveNext() && kept.ToString().GetColumns() + enumerator.GetTextElement().GetColumns() <= columns - 1)
-            kept.Append(enumerator.GetTextElement());
-        return kept.Append('…').ToString();
     }
 
     private static int Columns(IEnumerable<Cell> cells) => cells.Sum(c => Math.Max(1, c.Grapheme.GetColumns()));
